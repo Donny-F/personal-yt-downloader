@@ -10,7 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import { validateYouTubeLink } from "@/lib/format";
+import { normalizeYouTubeLink, validateYouTubeLink } from "@/lib/format";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -88,7 +88,9 @@ export function UrlInspector({
       return;
     }
     setValidationError(null);
-    onInspect(url.trim(), { refresh: forceRefresh });
+    const normalized = normalizeYouTubeLink(url);
+    onUrlChange(normalized);
+    onInspect(normalized, { refresh: forceRefresh });
   };
 
   const handlePaste = async () => {
@@ -112,7 +114,9 @@ export function UrlInspector({
       const err = validateYouTubeLink(text);
       setValidationError(err);
       if (!err) {
-        onInspect(text, { refresh: forceRefresh });
+        const normalized = normalizeYouTubeLink(text);
+        onUrlChange(normalized);
+        onInspect(normalized, { refresh: forceRefresh });
       } else {
         inputRef.current?.focus();
       }
@@ -293,7 +297,9 @@ export function UrlInspector({
                 type="button"
                 variant="outline"
                 size="xs"
-                onClick={() => onInspect(url.trim(), { refresh: true })}
+                onClick={() =>
+                  onInspect(normalizeYouTubeLink(url), { refresh: true })
+                }
                 className="w-fit shrink-0 border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive"
               >
                 <RefreshCw aria-hidden="true" className="size-3" />

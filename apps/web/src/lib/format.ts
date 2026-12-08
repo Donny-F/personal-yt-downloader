@@ -140,17 +140,38 @@ export function formatQualityDisplay(
   return { label: matched || requested, remapped: false };
 }
 
+const BARE_YOUTUBE_HOST_RE =
+  /^(?:(?:www\.|m\.|music\.)?youtube\.com|(?:www\.)?youtube-nocookie\.com|(?:www\.)?youtu\.be)(?:\/|$)/i;
+
+export function normalizeYouTubeLink(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (
+    !/^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(trimmed) &&
+    BARE_YOUTUBE_HOST_RE.test(trimmed)
+  ) {
+    return `https://${trimmed}`;
+  }
+  return trimmed;
+}
+
 export function validateYouTubeLink(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) {
     return "Paste a YouTube video or playlist URL to inspect.";
   }
 
+  if (/\s/.test(trimmed)) {
+    return "Enter a single YouTube link without spaces.";
+  }
+
+  const normalized = normalizeYouTubeLink(trimmed);
+
   let parsed: URL;
   try {
-    parsed = new URL(trimmed);
+    parsed = new URL(normalized);
   } catch {
-    return "Enter a complete URL starting with https:// (for example, https://www.youtube.com/watch?v=...).";
+    return "Enter a valid YouTube link (for example, youtube.com/watch?v=... or youtu.be/...).";
   }
 
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
@@ -160,6 +181,7 @@ export function validateYouTubeLink(raw: string): string | null {
   const host = parsed.hostname.toLowerCase();
   const isYouTubeHost =
     host === "youtu.be" ||
+    host === "www.youtu.be" ||
     host === "youtube.com" ||
     host.endsWith(".youtube.com") ||
     host === "youtube-nocookie.com" ||
