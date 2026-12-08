@@ -22,9 +22,14 @@ build/
 .env.*.local
 cookies.txt
 
-# Local media storage & temp files
+# Local media storage, SQLite DB files & temp files
 storage/
 apps/api/storage/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
 *.mp3
 *.mp4
 *.webm

@@ -1,13 +1,38 @@
 from __future__ import annotations
 
 from pathlib import Path
+from urllib.parse import urlencode
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 # Resolve monorepo root .env so `uv run` works from both root and apps/api
 API_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = API_DIR.parent.parent
+
+
+def resolve_database_url(raw_url: str, base_dir: Path = REPO_ROOT) -> str:
+    """Resolve relative SQLite file paths against the monorepo root.
+
+    Non-SQLite URLs (e.g. ``postgresql+asyncpg://...``), in-memory SQLite URLs,
+    URI SQLite paths, and already-absolute paths are returned unchanged.
+    """
+    url = make_url(raw_url)
+    if url.get_backend_name() != "sqlite":
+        return raw_url
+
+    db_path = url.database
+    if not db_path or db_path == ":memory:" or db_path.startswith("file:") or url.query.get("uri"):
+        return raw_url
+
+    path = Path(db_path)
+    if path.is_absolute():
+        return raw_url
+
+    resolved = (base_dir / path).resolve().as_posix()
+    query = f"?{urlencode(url.query, doseq=True)}" if url.query else ""
+    return f"{url.drivername}:///{resolved}{query}"
 
 
 class Settings(BaseSettings):
@@ -17,9 +42,8 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    database_url: str = (
-        "postgresql+asyncpg://ytdl:ytdl_password@localhost:5432/yt_downloader"
-    )
+    # Defaults to local SQLite; swap DATABASE_URL to postgresql+asyncpg://... for Postgres.
+    database_url: str = "sqlite+aiosqlite:///./storage/yt_downloader.db"
     api_host: str = "0.0.0.0"
     api_port: int = 8000
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
@@ -54,6 +78,10 @@ class Settings(BaseSettings):
         if isinstance(v, str) and not v.strip():
             return None
         return v
+
+    @property
+    def resolved_database_url(self) -> str:
+        return resolve_database_url(self.database_url, REPO_ROOT)
 
     @property
     def cors_origin_list(self) -> list[str]:

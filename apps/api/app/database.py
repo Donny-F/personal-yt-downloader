@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
 
+from sqlalchemy import event
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -17,11 +21,69 @@ class Base(DeclarativeBase):
     pass
 
 
-engine: AsyncEngine = create_async_engine(
-    settings.database_url,
-    pool_pre_ping=True,
-    future=True,
-)
+def is_sqlite_url(database_url: str) -> bool:
+    return make_url(database_url).get_backend_name() == "sqlite"
+
+
+def get_sqlite_file_path(database_url: str) -> Path | None:
+    """Return the filesystem path for a file-backed SQLite URL, or None otherwise."""
+    url = make_url(database_url)
+    if url.get_backend_name() != "sqlite":
+        return None
+    db_path = url.database
+    if not db_path or db_path == ":memory:" or db_path.startswith("file:") or url.query.get("uri"):
+        return None
+    return Path(db_path)
+
+
+def ensure_sqlite_parent_dir(database_url: str) -> Path | None:
+    """Create the parent directory for a file-backed SQLite DB before connecting."""
+    db_file = get_sqlite_file_path(database_url)
+    if db_file is not None:
+        db_file.parent.mkdir(parents=True, exist_ok=True)
+    return db_file
+
+
+def create_database_engine(database_url: str) -> AsyncEngine:
+    """Build an async SQLAlchemy engine compatible with both SQLite and PostgreSQL.
+
+    SQLite-specific options and pragmas are strictly guarded behind dialect checks
+    so switching ``DATABASE_URL`` to ``postgresql+asyncpg://...`` requires zero code edits.
+    """
+    sqlite = is_sqlite_url(database_url)
+    sqlite_file = ensure_sqlite_parent_dir(database_url) if sqlite else None
+
+    engine_kwargs: dict[str, Any] = {
+        "future": True,
+        "pool_pre_ping": not sqlite,
+    }
+    if sqlite:
+        engine_kwargs["connect_args"] = {
+            "timeout": 30,
+            "check_same_thread": False,
+        }
+
+    created_engine = create_async_engine(database_url, **engine_kwargs)
+
+    if sqlite:
+        is_file_db = sqlite_file is not None
+
+        @event.listens_for(created_engine.sync_engine, "connect")
+        def _configure_sqlite_connection(dbapi_connection: Any, _connection_record: Any) -> None:
+            cursor = dbapi_connection.cursor()
+            try:
+                cursor.execute("PRAGMA foreign_keys=ON")
+                cursor.execute("PRAGMA busy_timeout=5000")
+                if is_file_db:
+                    cursor.execute("PRAGMA journal_mode=WAL")
+                    cursor.execute("PRAGMA synchronous=NORMAL")
+            finally:
+                cursor.close()
+
+    return created_engine
+
+
+engine: AsyncEngine = create_database_engine(settings.resolved_database_url)
 
 async_session_factory = async_sessionmaker(
     bind=engine,
