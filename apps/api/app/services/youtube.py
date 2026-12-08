@@ -93,8 +93,26 @@ class ParsedYouTubeUrl:
         return f"https://www.youtube.com/playlist?list={self.playlist_id}"
 
 
+def get_ffmpeg_executable() -> str | None:
+    """Resolve FFmpeg executable, preferring system PATH and falling back to imageio-ffmpeg."""
+    system_ffmpeg = shutil.which("ffmpeg")
+    if system_ffmpeg:
+        return system_ffmpeg
+
+    try:
+        import imageio_ffmpeg
+
+        bundled = imageio_ffmpeg.get_ffmpeg_exe()
+        if bundled and Path(bundled).is_file():
+            return str(bundled)
+    except (ImportError, RuntimeError, OSError):
+        return None
+
+    return None
+
+
 def ffmpeg_available() -> bool:
-    return shutil.which("ffmpeg") is not None
+    return get_ffmpeg_executable() is not None
 
 
 def get_yt_dlp_version() -> str:
@@ -662,17 +680,31 @@ def _run_ffmpeg_with_progress(
     end_pct: float = 95.0,
 ) -> None:
     """Execute FFmpeg while streaming progress and honoring cancellation immediately."""
-    if not ffmpeg_available():
-        raise ConversionError("FFmpeg is not installed or not available in PATH.")
+    if not cmd:
+        raise ConversionError("FFmpeg command cannot be empty.")
 
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    exe = cmd[0]
+    if not Path(exe).is_file() and shutil.which(exe) is None:
+        resolved = get_ffmpeg_executable() if exe == "ffmpeg" else None
+        if not resolved:
+            raise ConversionError(
+                "FFmpeg is not available in system PATH or via bundled imageio-ffmpeg."
+            )
+        cmd = [resolved, *cmd[1:]]
+
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except FileNotFoundError as exc:
+        raise ConversionError(
+            "FFmpeg executable could not be started (not found in PATH or bundled fallback)."
+        ) from exc
 
     stderr_chunks: list[str] = []
 
@@ -739,14 +771,15 @@ def _fetch_cover_jpeg(thumbnail_url: str, work_dir: Path) -> bytes | None:
         return data
 
     # Convert non-JPEG (e.g. WebP/PNG) to JPEG using FFmpeg
-    if not ffmpeg_available():
+    ffmpeg_exe = get_ffmpeg_executable()
+    if not ffmpeg_exe:
         return None
     raw_path = work_dir / "thumb_raw"
     jpg_path = work_dir / "thumb.jpg"
     raw_path.write_bytes(data)
     proc = subprocess.run(
         [
-            "ffmpeg",
+            ffmpeg_exe,
             "-y",
             "-hide_banner",
             "-loglevel",
@@ -876,6 +909,12 @@ def download_and_convert(
         if cancel_event.is_set():
             raise JobCancelledError("Job cancelled before download started.")
 
+        ffmpeg_exe = get_ffmpeg_executable()
+        if not ffmpeg_exe:
+            raise ConversionError(
+                "FFmpeg is not available in system PATH or via bundled imageio-ffmpeg."
+            )
+
         stream_idx = 0
         expected_streams = 2 if media_type == "mp4" else 1
 
@@ -928,6 +967,7 @@ def download_and_convert(
                     "noplaylist": True,
                     "format": "bestaudio/best",
                     "outtmpl": str(work_dir / "source.%(ext)s"),
+                    "ffmpeg_location": ffmpeg_exe,
                     "progress_hooks": [_progress_hook],
                     "postprocessor_hooks": [_postprocessor_hook],
                     "noprogress": True,
@@ -958,6 +998,7 @@ def download_and_convert(
                     "format": fmt_selector,
                     "merge_output_format": "mkv",
                     "outtmpl": str(work_dir / "source.%(ext)s"),
+                    "ffmpeg_location": ffmpeg_exe,
                     "progress_hooks": [_progress_hook],
                     "postprocessor_hooks": [_postprocessor_hook],
                     "noprogress": True,
@@ -992,7 +1033,7 @@ def download_and_convert(
         if media_type == "mp3":
             _, bitrate = match_mp3_quality(matched_quality)
             cmd = [
-                "ffmpeg",
+                ffmpeg_exe,
                 "-y",
                 "-hide_banner",
                 "-nostats",
@@ -1036,7 +1077,7 @@ def download_and_convert(
                 is_aac = False
 
             cmd = [
-                "ffmpeg",
+                ffmpeg_exe,
                 "-y",
                 "-hide_banner",
                 "-nostats",

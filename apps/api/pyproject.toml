@@ -16,6 +16,7 @@ dependencies = [
     "yt-dlp",
     "httpx>=0.28.0",
     "mutagen>=1.47.0",
+    "imageio-ffmpeg>=0.8.2",
 ]
 
 [dependency-groups]

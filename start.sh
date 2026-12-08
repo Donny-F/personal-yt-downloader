@@ -1,0 +1,338 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SETUP_ONLY=0
+NO_BROWSER=0
+
+print_usage() {
+  cat <<'EOF'
+YT Studio Launcher (macOS / Linux)
+
+Usage:
+  ./start.sh [--setup-only] [--no-browser] [--help]
+
+Options:
+  --setup-only   Install/verify tools and dependencies, then exit without starting servers.
+  --no-browser   Start servers without opening http://localhost:3000 automatically.
+  -h, --help     Show this help message.
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --setup-only)
+      SETUP_ONLY=1
+      ;;
+    --no-browser)
+      NO_BROWSER=1
+      ;;
+    -h|--help)
+      print_usage
+      exit 0
+      ;;
+    *)
+      echo "[ERROR] Unknown option: $1" >&2
+      echo "Run './start.sh --help' for usage." >&2
+      exit 1
+      ;;
+  esac
+  shift
+done
+
+REPO_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$REPO_ROOT"
+
+USE_NPX_PNPM=0
+WATCHER_PID=""
+
+prepend_path_dir() {
+  local dir="$1"
+  if [ -d "$dir" ]; then
+    case ":$PATH:" in
+      *":$dir:"*) ;;
+      *) export PATH="$dir:$PATH" ;;
+    esac
+  fi
+}
+
+refresh_path() {
+  prepend_path_dir "$HOME/.cargo/bin"
+  prepend_path_dir "$HOME/.local/bin"
+}
+
+is_npm_prefix_writable() {
+  local prefix="$1"
+  [ -n "$prefix" ] || return 1
+
+  if [ -d "$prefix/lib/node_modules" ]; then
+    [ -w "$prefix/lib/node_modules" ] || return 1
+  elif [ -d "$prefix" ]; then
+    [ -w "$prefix" ] || return 1
+  else
+    return 1
+  fi
+
+  if [ -d "$prefix/bin" ]; then
+    [ -w "$prefix/bin" ] || return 1
+  else
+    [ -w "$prefix" ] || return 1
+  fi
+
+  return 0
+}
+
+run_pnpm() {
+  if [ "$USE_NPX_PNPM" -eq 1 ]; then
+    npx --yes pnpm@12.26.0 "$@"
+  else
+    pnpm "$@"
+  fi
+}
+
+detect_lan_ip() {
+  local ip=""
+
+  # macOS: check primary Wi-Fi / Ethernet interfaces
+  if command -v ipconfig >/dev/null 2>&1; then
+    local iface
+    for iface in en0 en1; do
+      ip="$(ipconfig getifaddr "$iface" 2>/dev/null || true)"
+      if [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$ip" != 127.* ]] && [[ "$ip" != 169.254.* ]]; then
+        printf '%s\n' "$ip"
+        return 0
+      fi
+    done
+  fi
+
+  # Linux: default route source IP
+  if command -v ip >/dev/null 2>&1; then
+    ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' || true)"
+    if [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$ip" != 127.* ]] && [[ "$ip" != 169.254.* ]]; then
+      printf '%s\n' "$ip"
+      return 0
+    fi
+  fi
+
+  # Linux fallback: hostname -I
+  if command -v hostname >/dev/null 2>&1; then
+    local candidates candidate fallback=""
+    candidates="$(hostname -I 2>/dev/null || true)"
+    for candidate in $candidates; do
+      if [[ "$candidate" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$candidate" != 127.* ]] && [[ "$candidate" != 169.254.* ]]; then
+        case "$candidate" in
+          192.168.*|10.*)
+            printf '%s\n' "$candidate"
+            return 0
+            ;;
+          172.1[6-9].*|172.2[0-9].*|172.3[0-1].*)
+            if [ -z "$fallback" ]; then
+              fallback="$candidate"
+            fi
+            ;;
+          *)
+            if [ -z "$fallback" ]; then
+              fallback="$candidate"
+            fi
+            ;;
+        esac
+      fi
+    done
+    if [ -n "$fallback" ]; then
+      printf '%s\n' "$fallback"
+      return 0
+    fi
+  fi
+
+  return 0
+}
+
+cleanup_watcher() {
+  if [ -n "$WATCHER_PID" ] && kill -0 "$WATCHER_PID" 2>/dev/null; then
+    kill "$WATCHER_PID" 2>/dev/null || true
+    wait "$WATCHER_PID" 2>/dev/null || true
+  fi
+}
+
+start_browser_watcher() {
+  local url="$1"
+  (
+    trap - EXIT
+    set +e
+    local elapsed=0
+    local ready=0
+    while [ "$elapsed" -lt 60 ]; do
+      if command -v curl >/dev/null 2>&1; then
+        if curl -sS --max-time 2 -o /dev/null "$url" 2>/dev/null; then
+          ready=1
+          break
+        fi
+      elif command -v wget >/dev/null 2>&1; then
+        if wget -q --spider --timeout=2 "$url" 2>/dev/null; then
+          ready=1
+          break
+        fi
+      else
+        if (exec 3<>/dev/tcp/127.0.0.1/3000) 2>/dev/null; then
+          ready=1
+          break
+        fi
+      fi
+      sleep 1
+      elapsed=$((elapsed + 1))
+    done
+
+    if [ "$ready" -eq 1 ]; then
+      if command -v open >/dev/null 2>&1; then
+        open "$url" >/dev/null 2>&1 || true
+      elif command -v xdg-open >/dev/null 2>&1; then
+        xdg-open "$url" >/dev/null 2>&1 || true
+      fi
+    fi
+  ) </dev/null >/dev/null 2>&1 &
+  WATCHER_PID=$!
+}
+
+echo ""
+echo "=================================================="
+echo "  YT Studio - One-Click Setup & Launcher"
+echo "=================================================="
+
+refresh_path
+
+# ------------------------------------------------------------------
+# [1/5] Node.js & pnpm
+# ------------------------------------------------------------------
+echo ""
+echo "[1/5] Checking Node.js & pnpm..."
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "  [ERROR] Node.js is required to run YT Studio." >&2
+  echo "  Install Node.js (LTS) using one of these options:" >&2
+  echo "    - macOS (Homebrew): brew install node" >&2
+  echo "    - macOS / Linux:    https://nodejs.org/" >&2
+  echo "  Then re-run ./start.sh." >&2
+  exit 1
+fi
+
+echo "  [OK] Node.js $(node --version)"
+
+if ! command -v pnpm >/dev/null 2>&1; then
+  if command -v npm >/dev/null 2>&1; then
+    NPM_PREFIX="$(npm prefix -g 2>/dev/null || true)"
+    if is_npm_prefix_writable "$NPM_PREFIX"; then
+      echo "  pnpm not found. Installing pnpm@12.26.0 via npm..."
+      npm install -g pnpm@12.26.0 || true
+      prepend_path_dir "$NPM_PREFIX/bin"
+    else
+      echo "  Global npm prefix is not writable; skipping global pnpm install."
+    fi
+  fi
+fi
+
+if command -v pnpm >/dev/null 2>&1 && pnpm --version >/dev/null 2>&1; then
+  echo "  [OK] pnpm $(pnpm --version)"
+else
+  if command -v npx >/dev/null 2>&1; then
+    USE_NPX_PNPM=1
+    echo "  [WARN] pnpm binary not available on PATH; using 'npx --yes pnpm@12.26.0' fallback."
+  else
+    echo "  [ERROR] Neither pnpm nor npx is available. Please reinstall Node.js from https://nodejs.org/" >&2
+    exit 1
+  fi
+fi
+
+# ------------------------------------------------------------------
+# [2/5] uv (auto-manages Python 3.11+)
+# ------------------------------------------------------------------
+echo ""
+echo "[2/5] Checking uv (Python runtime manager)..."
+
+if ! command -v uv >/dev/null 2>&1; then
+  echo "  uv not found. Installing standalone uv..."
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "  [ERROR] curl is required to auto-install uv." >&2
+    echo "  Please install curl or install uv manually from: https://docs.astral.sh/uv/getting-started/installation/" >&2
+    exit 1
+  fi
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+  refresh_path
+fi
+
+if ! command -v uv >/dev/null 2>&1 || ! uv --version >/dev/null 2>&1; then
+  echo "  [ERROR] uv could not be installed or verified." >&2
+  echo "  Please install uv manually from: https://docs.astral.sh/uv/getting-started/installation/" >&2
+  exit 1
+fi
+
+echo "  [OK] $(uv --version)"
+
+# ------------------------------------------------------------------
+# [3/5] Environment file (.env)
+# ------------------------------------------------------------------
+echo ""
+echo "[3/5] Checking environment file (.env)..."
+
+if [ ! -f "$REPO_ROOT/.env" ]; then
+  if [ -f "$REPO_ROOT/.env.example" ]; then
+    cp "$REPO_ROOT/.env.example" "$REPO_ROOT/.env"
+    echo "  [OK] Created .env from .env.example."
+  else
+    echo "  [WARN] .env and .env.example were not found; continuing with default settings."
+  fi
+else
+  echo "  [OK] Using existing .env."
+fi
+
+# ------------------------------------------------------------------
+# [4/5] Install dependencies
+# ------------------------------------------------------------------
+echo ""
+echo "[4/5] Installing dependencies..."
+
+echo "  Installing Node.js workspace dependencies (pnpm install)..."
+run_pnpm install
+echo "  [OK] Frontend & workspace dependencies ready."
+
+echo "  Installing backend dependencies & Python runtime (uv sync in apps/api)..."
+(cd "$REPO_ROOT/apps/api" && uv sync)
+echo "  [OK] Backend dependencies ready."
+
+if [ "$SETUP_ONLY" -eq 1 ]; then
+  echo ""
+  echo "=================================================="
+  echo "  Setup complete! All tools and dependencies are ready."
+  echo "  Run ./start.sh anytime to launch YT Studio."
+  echo "=================================================="
+  echo ""
+  exit 0
+fi
+
+# ------------------------------------------------------------------
+# [5/5] Launch YT Studio
+# ------------------------------------------------------------------
+echo ""
+echo "[5/5] Launching YT Studio..."
+
+LAN_IP="$(detect_lan_ip)"
+
+echo ""
+echo "=================================================="
+echo "  YT Studio is starting..."
+echo "--------------------------------------------------"
+echo "  On this PC:    http://localhost:3000"
+if [ -n "$LAN_IP" ]; then
+  echo "  On your phone: http://${LAN_IP}:3000  (same Wi-Fi)"
+fi
+echo "  API Docs:      http://localhost:8000/docs"
+echo "--------------------------------------------------"
+echo "  Press Ctrl+C to stop."
+echo "=================================================="
+echo ""
+
+trap cleanup_watcher EXIT
+
+if [ "$NO_BROWSER" -eq 0 ]; then
+  start_browser_watcher "http://localhost:3000"
+fi
+
+run_pnpm dev
