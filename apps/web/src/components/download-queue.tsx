@@ -1,0 +1,651 @@
+"use client";
+
+import * as React from "react";
+import {
+  AlertCircle,
+  Archive,
+  ArrowDownToLine,
+  Ban,
+  CheckCircle2,
+  ChevronDown,
+  Clock,
+  Download,
+  Film,
+  Layers,
+  ListVideo,
+  Loader2,
+  Music,
+  RotateCcw,
+  Video,
+  X,
+  Zap,
+} from "lucide-react";
+import {
+  formatBytes,
+  formatSpeed,
+  type BatchResponse,
+  type BatchStatus,
+  type JobResponse,
+  type JobStatus,
+} from "@yt-downloader/shared";
+import { isTerminalBatchStatus, isTerminalJobStatus, resolveFileUrl } from "@/lib/api";
+import {
+  formatEta,
+  formatQualityDisplay,
+  formatStageLabel,
+} from "@/lib/format";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import { Progress } from "@/components/ui/progress";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+
+interface DownloadQueueProps {
+  jobs: JobResponse[];
+  batches: BatchResponse[];
+  busyJobIds: Set<string>;
+  isInitialLoading: boolean;
+  onCancelJob: (jobId: string) => void;
+  onRetryJob: (jobId: string) => void;
+}
+
+function clampProgress(value: number | null | undefined): number {
+  if (value == null || !Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(100, value));
+}
+
+export function JobStatusBadge({ status }: { status: JobStatus }) {
+  switch (status) {
+    case "queued":
+      return (
+        <Badge variant="secondary" className="gap-1">
+          <Clock aria-hidden="true" className="size-3" />
+          Queued
+        </Badge>
+      );
+    case "downloading":
+      return (
+        <Badge
+          variant="outline"
+          className="gap-1 border-status-info/40 bg-status-info/10 text-status-info"
+        >
+          <ArrowDownToLine aria-hidden="true" className="size-3" />
+          Downloading
+        </Badge>
+      );
+    case "converting":
+      return (
+        <Badge
+          variant="outline"
+          className="gap-1 border-status-warning/40 bg-status-warning/10 text-status-warning"
+        >
+          <Loader2 aria-hidden="true" className="size-3 animate-spin" />
+          Converting
+        </Badge>
+      );
+    case "completed":
+      return (
+        <Badge
+          variant="outline"
+          className="gap-1 border-status-success/40 bg-status-success/10 text-status-success"
+        >
+          <CheckCircle2 aria-hidden="true" className="size-3" />
+          Completed
+        </Badge>
+      );
+    case "failed":
+      return (
+        <Badge variant="destructive" className="gap-1">
+          <AlertCircle aria-hidden="true" className="size-3" />
+          Failed
+        </Badge>
+      );
+    case "cancelled":
+      return (
+        <Badge variant="secondary" className="gap-1 text-muted-foreground">
+          <Ban aria-hidden="true" className="size-3" />
+          Cancelled
+        </Badge>
+      );
+  }
+}
+
+function BatchStatusBadge({ status }: { status: BatchStatus }) {
+  switch (status) {
+    case "queued":
+      return (
+        <Badge variant="secondary" className="gap-1">
+          <Clock aria-hidden="true" className="size-3" />
+          Queued
+        </Badge>
+      );
+    case "processing":
+      return (
+        <Badge
+          variant="outline"
+          className="gap-1 border-status-info/40 bg-status-info/10 text-status-info"
+        >
+          <Loader2 aria-hidden="true" className="size-3 animate-spin" />
+          Processing
+        </Badge>
+      );
+    case "completed":
+      return (
+        <Badge
+          variant="outline"
+          className="gap-1 border-status-success/40 bg-status-success/10 text-status-success"
+        >
+          <CheckCircle2 aria-hidden="true" className="size-3" />
+          Completed
+        </Badge>
+      );
+    case "partial_failed":
+      return (
+        <Badge
+          variant="outline"
+          className="gap-1 border-status-warning/40 bg-status-warning/10 text-status-warning"
+        >
+          <AlertCircle aria-hidden="true" className="size-3" />
+          Partial
+        </Badge>
+      );
+    case "failed":
+      return (
+        <Badge variant="destructive" className="gap-1">
+          <AlertCircle aria-hidden="true" className="size-3" />
+          Failed
+        </Badge>
+      );
+    case "cancelled":
+      return (
+        <Badge variant="secondary" className="gap-1 text-muted-foreground">
+          <Ban aria-hidden="true" className="size-3" />
+          Cancelled
+        </Badge>
+      );
+  }
+}
+
+function JobRow({
+  job,
+  isBusy,
+  compact = false,
+  onCancel,
+  onRetry,
+}: {
+  job: JobResponse;
+  isBusy: boolean;
+  compact?: boolean;
+  onCancel: (jobId: string) => void;
+  onRetry: (jobId: string) => void;
+}) {
+  const progress = clampProgress(job.progress);
+  const quality = formatQualityDisplay(
+    job.requested_quality,
+    job.matched_quality,
+  );
+  const downloadHref = resolveFileUrl(job.download_url);
+  const isActive = !isTerminalJobStatus(job.status);
+  const speedText = formatSpeed(job.speed_bps);
+  const etaText = formatEta(job.eta_seconds);
+  const stageText = formatStageLabel(job.stage, job.status);
+
+  return (
+    <div
+      className={`flex flex-col gap-3 ${
+        compact ? "px-3 py-2.5" : "p-4"
+      }`}
+    >
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <div
+            className={`relative shrink-0 overflow-hidden rounded bg-muted ring-1 ring-border ${
+              compact ? "h-9 w-16" : "h-12 w-20"
+            }`}
+          >
+            {job.thumbnail ? (
+              <img
+                src={job.thumbnail}
+                alt=""
+                loading="lazy"
+                decoding="async"
+                className="size-full object-cover"
+              />
+            ) : (
+              <div className="flex size-full items-center justify-center text-muted-foreground">
+                {job.media_type === "mp3" ? (
+                  <Music aria-hidden="true" className="size-4" />
+                ) : (
+                  <Film aria-hidden="true" className="size-4" />
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <p
+                className={`truncate font-medium text-foreground ${
+                  compact ? "text-xs sm:text-sm" : "text-sm"
+                }`}
+                title={job.title}
+              >
+                {job.title}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge
+                variant="outline"
+                className="h-5 gap-1 font-mono text-[10px] uppercase"
+              >
+                {job.media_type === "mp3" ? (
+                  <Music aria-hidden="true" className="size-2.5" />
+                ) : (
+                  <Video aria-hidden="true" className="size-2.5" />
+                )}
+                {job.media_type}
+              </Badge>
+
+              {quality.remapped ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Badge
+                      variant="secondary"
+                      className="h-5 font-mono text-[10px] tabular-nums"
+                    >
+                      {quality.label}
+                    </Badge>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">
+                    Requested {job.requested_quality}, matched closest native{" "}
+                    {job.matched_quality} without upscaling.
+                  </TooltipContent>
+                </Tooltip>
+              ) : (
+                <Badge
+                  variant="secondary"
+                  className="h-5 font-mono text-[10px] tabular-nums"
+                >
+                  {quality.label}
+                </Badge>
+              )}
+
+              {job.cache_hit ? (
+                <Badge
+                  variant="outline"
+                  className="h-5 gap-1 border-status-success/40 bg-status-success/10 text-[10px] text-status-success"
+                >
+                  <Zap aria-hidden="true" className="size-2.5" />
+                  Cache hit
+                </Badge>
+              ) : null}
+
+              <JobStatusBadge status={job.status} />
+
+              {job.channel && !compact ? (
+                <span className="truncate text-xs text-muted-foreground">
+                  {job.channel}
+                </span>
+              ) : null}
+            </div>
+          </div>
+        </div>
+
+        {/* Row action controls */}
+        <div className="flex shrink-0 items-center gap-1.5 self-end sm:self-center">
+          {job.file_available && downloadHref ? (
+            <Button
+              size={compact ? "xs" : "sm"}
+              asChild
+              className="gap-1.5"
+            >
+              <a
+                href={downloadHref}
+                download={job.file_name || undefined}
+                aria-label={`Download ${job.title}`}
+              >
+                <Download aria-hidden="true" className="size-3.5" />
+                Download
+              </a>
+            </Button>
+          ) : null}
+
+          {isActive ? (
+            <Button
+              type="button"
+              variant="outline"
+              size={compact ? "xs" : "sm"}
+              disabled={isBusy}
+              onClick={() => onCancel(job.id)}
+              aria-label={`Cancel ${job.title}`}
+              className="gap-1"
+            >
+              {isBusy ? (
+                <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+              ) : (
+                <X aria-hidden="true" className="size-3.5" />
+              )}
+              Cancel
+            </Button>
+          ) : null}
+
+          {job.status === "failed" || job.status === "cancelled" ? (
+            <Button
+              type="button"
+              variant="outline"
+              size={compact ? "xs" : "sm"}
+              disabled={isBusy}
+              onClick={() => onRetry(job.id)}
+              aria-label={`Retry ${job.title}`}
+              className="gap-1"
+            >
+              {isBusy ? (
+                <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+              ) : (
+                <RotateCcw aria-hidden="true" className="size-3.5" />
+              )}
+              Retry
+            </Button>
+          ) : null}
+        </div>
+      </div>
+
+      {/* Live progress & telemetry */}
+      <div className="space-y-1.5">
+        <Progress
+          value={job.status === "completed" ? 100 : progress}
+          aria-label={`${job.title} progress: ${Math.round(
+            job.status === "completed" ? 100 : progress,
+          )}%`}
+          className="h-1.5"
+        />
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span className="truncate">{stageText}</span>
+          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] tabular-nums">
+            {isActive && speedText ? <span>{speedText}</span> : null}
+            {isActive && etaText ? <span>ETA {etaText}</span> : null}
+            {job.file_size ? <span>{formatBytes(job.file_size)}</span> : null}
+            <span className="font-medium text-foreground">
+              {Math.round(job.status === "completed" ? 100 : progress)}%
+            </span>
+          </div>
+        </div>
+
+        {job.status === "failed" && job.error_message ? (
+          <p
+            role="alert"
+            className="flex items-start gap-1.5 text-xs text-destructive"
+          >
+            <AlertCircle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+            <span>{job.error_message}</span>
+          </p>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function BatchCard({
+  batch,
+  busyJobIds,
+  onCancelJob,
+  onRetryJob,
+}: {
+  batch: BatchResponse;
+  busyJobIds: Set<string>;
+  onCancelJob: (jobId: string) => void;
+  onRetryJob: (jobId: string) => void;
+}) {
+  const [open, setOpen] = React.useState(
+    () => !isTerminalBatchStatus(batch.status),
+  );
+  const progress = clampProgress(batch.progress);
+  const zipHref = resolveFileUrl(batch.zip_download_url);
+
+  return (
+    <Card>
+      <CardHeader className="gap-3">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="outline" className="gap-1">
+                <ListVideo aria-hidden="true" className="size-3" />
+                Batch
+              </Badge>
+              <Badge
+                variant="outline"
+                className="font-mono text-[10px] uppercase"
+              >
+                {batch.media_type}
+              </Badge>
+              <Badge
+                variant="secondary"
+                className="font-mono text-[10px] tabular-nums"
+              >
+                {batch.requested_quality}
+              </Badge>
+              <BatchStatusBadge status={batch.status} />
+            </div>
+
+            <CardTitle className="truncate text-sm font-semibold sm:text-base">
+              {batch.title}
+            </CardTitle>
+
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs text-muted-foreground tabular-nums">
+              <span>
+                {batch.completed_items} / {batch.total_items} completed
+              </span>
+              {batch.failed_items > 0 ? (
+                <span className="text-destructive">
+                  {batch.failed_items} failed
+                </span>
+              ) : null}
+              <span className="font-medium text-foreground">
+                {Math.round(progress)}%
+              </span>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            {batch.zip_ready && zipHref ? (
+              <Button size="sm" asChild className="gap-1.5">
+                <a
+                  href={zipHref}
+                  download
+                  aria-label={`Download all tracks in ${batch.title} as ZIP`}
+                >
+                  <Archive aria-hidden="true" className="size-3.5" />
+                  Download All as ZIP
+                </a>
+              </Button>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span tabIndex={0} className="inline-flex">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled
+                      className="gap-1.5"
+                    >
+                      <Archive aria-hidden="true" className="size-3.5" />
+                      Download All as ZIP
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="top">
+                  {batch.status === "failed" || batch.status === "cancelled"
+                    ? "ZIP archive is unavailable because no tracks completed."
+                    : "ZIP bundle will unlock automatically once all tracks finish."}
+                </TooltipContent>
+              </Tooltip>
+            )}
+          </div>
+        </div>
+
+        <Progress
+          value={progress}
+          aria-label={`${batch.title} overall batch progress: ${Math.round(progress)}%`}
+          className="h-2"
+        />
+      </CardHeader>
+
+      <CardContent className="pt-0">
+        <Collapsible open={open} onOpenChange={setOpen}>
+          <CollapsibleTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="-ml-2 gap-1.5 text-muted-foreground hover:text-foreground"
+            >
+              <ChevronDown
+                aria-hidden="true"
+                className={`size-3.5 transition-transform duration-150 ${
+                  open ? "rotate-180" : ""
+                }`}
+              />
+              {open ? "Hide" : "Show"} {batch.jobs.length}{" "}
+              {batch.jobs.length === 1 ? "track" : "tracks"}
+            </Button>
+          </CollapsibleTrigger>
+
+          <CollapsibleContent className="mt-2.5">
+            <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-muted/20">
+              {batch.jobs.map((job) => (
+                <JobRow
+                  key={job.id}
+                  job={job}
+                  compact
+                  isBusy={busyJobIds.has(job.id)}
+                  onCancel={onCancelJob}
+                  onRetry={onRetryJob}
+                />
+              ))}
+            </div>
+          </CollapsibleContent>
+        </Collapsible>
+      </CardContent>
+    </Card>
+  );
+}
+
+export function DownloadQueue({
+  jobs,
+  batches,
+  busyJobIds,
+  isInitialLoading,
+  onCancelJob,
+  onRetryJob,
+}: DownloadQueueProps) {
+  const activeSingleCount = jobs.filter(
+    (j) => !isTerminalJobStatus(j.status),
+  ).length;
+  const activeBatchCount = batches.filter(
+    (b) => !isTerminalBatchStatus(b.status),
+  ).length;
+  const totalActive = activeSingleCount + activeBatchCount;
+  const hasItems = jobs.length > 0 || batches.length > 0;
+
+  return (
+    <section className="space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h2
+            id="queue-heading"
+            className="text-base font-semibold tracking-tight text-foreground"
+          >
+            Live download queue
+          </h2>
+          {totalActive > 0 ? (
+            <Badge
+              variant="outline"
+              className="gap-1.5 border-primary/40 bg-primary/10 font-mono text-xs text-primary tabular-nums"
+            >
+              <span
+                aria-hidden="true"
+                className="size-1.5 animate-pulse rounded-full bg-primary"
+              />
+              {totalActive} active
+            </Badge>
+          ) : hasItems ? (
+            <Badge variant="secondary" className="font-mono text-xs tabular-nums">
+              {jobs.length + batches.length} recent
+            </Badge>
+          ) : null}
+        </div>
+      </div>
+
+      {isInitialLoading && !hasItems ? (
+        <Card>
+          <CardContent className="space-y-3">
+            <div className="flex items-center gap-3">
+              <Skeleton className="h-12 w-20 rounded" />
+              <div className="flex-1 space-y-2">
+                <Skeleton className="h-4 w-2/3" />
+                <Skeleton className="h-2 w-full rounded-full" />
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      ) : !hasItems ? (
+        <Card>
+          <CardContent className="flex flex-col items-center justify-center gap-1.5 py-8 text-center">
+            <Layers
+              aria-hidden="true"
+              className="size-6 text-muted-foreground"
+            />
+            <p className="text-sm font-medium text-foreground">
+              Queue is ready
+            </p>
+            <p className="max-w-md text-xs text-muted-foreground">
+              Queued conversions and playlist ZIP batches stream real-time
+              download speed, ETA, and FFmpeg progress here.
+            </p>
+          </CardContent>
+        </Card>
+      ) : (
+        <div className="space-y-3">
+          {batches.map((batch) => (
+            <BatchCard
+              key={batch.id}
+              batch={batch}
+              busyJobIds={busyJobIds}
+              onCancelJob={onCancelJob}
+              onRetryJob={onRetryJob}
+            />
+          ))}
+
+          {jobs.length > 0 ? (
+            <Card className="py-0">
+              <div className="divide-y divide-border">
+                {jobs.map((job) => (
+                  <JobRow
+                    key={job.id}
+                    job={job}
+                    isBusy={busyJobIds.has(job.id)}
+                    onCancel={onCancelJob}
+                    onRetry={onRetryJob}
+                  />
+                ))}
+              </div>
+            </Card>
+          ) : null}
+        </div>
+      )}
+    </section>
+  );
+}

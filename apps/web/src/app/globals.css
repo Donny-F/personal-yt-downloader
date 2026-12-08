@@ -1,0 +1,200 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-heading: var(--font-geist-sans), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --color-surface-chrome: var(--surface-chrome);
+  --color-status-success: var(--status-success);
+  --color-status-warning: var(--status-warning);
+  --color-status-info: var(--status-info);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+  color-scheme: light dark;
+
+  /* Warm neutral studio palette with broadcast crimson primary */
+  --background: oklch(0.982 0.002 60);
+  --foreground: oklch(0.165 0.006 45);
+  --surface-chrome: oklch(0.962 0.003 55);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.165 0.006 45);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.165 0.006 45);
+  --primary: oklch(0.568 0.224 27.2);
+  --primary-foreground: oklch(0.992 0 0);
+  --secondary: oklch(0.946 0.004 55);
+  --secondary-foreground: oklch(0.205 0.006 45);
+  --muted: oklch(0.952 0.003 55);
+  --muted-foreground: oklch(0.47 0.006 45);
+  --accent: oklch(0.946 0.006 35);
+  --accent-foreground: oklch(0.185 0.008 40);
+  --destructive: oklch(0.54 0.22 25.5);
+  --border: oklch(0.896 0.004 55);
+  --input: oklch(0.865 0.005 55);
+  --ring: oklch(0.568 0.224 27.2);
+
+  /* Semantic status indicators */
+  --status-success: oklch(0.51 0.155 152);
+  --status-warning: oklch(0.61 0.165 65);
+  --status-info: oklch(0.53 0.165 245);
+
+  --chart-1: oklch(0.568 0.224 27.2);
+  --chart-2: oklch(0.51 0.155 152);
+  --chart-3: oklch(0.53 0.165 245);
+  --chart-4: oklch(0.61 0.165 65);
+  --chart-5: oklch(0.45 0.01 50);
+
+  --radius: 0.625rem;
+  --sidebar: oklch(0.968 0.003 55);
+  --sidebar-foreground: oklch(0.165 0.006 45);
+  --sidebar-primary: oklch(0.568 0.224 27.2);
+  --sidebar-primary-foreground: oklch(0.992 0 0);
+  --sidebar-accent: oklch(0.942 0.004 55);
+  --sidebar-accent-foreground: oklch(0.185 0.006 45);
+  --sidebar-border: oklch(0.896 0.004 55);
+  --sidebar-ring: oklch(0.568 0.224 27.2);
+
+  --scrollbar-track: oklch(0.945 0.003 55);
+  --scrollbar-thumb: oklch(0.72 0.006 50);
+}
+
+.light {
+  color-scheme: light;
+}
+
+.dark {
+  color-scheme: dark;
+
+  --background: oklch(0.132 0.004 260);
+  --foreground: oklch(0.962 0.003 60);
+  --surface-chrome: oklch(0.162 0.004 260);
+  --card: oklch(0.178 0.005 260);
+  --card-foreground: oklch(0.962 0.003 60);
+  --popover: oklch(0.192 0.005 260);
+  --popover-foreground: oklch(0.962 0.003 60);
+  --primary: oklch(0.595 0.222 26.8);
+  --primary-foreground: oklch(0.992 0 0);
+  --secondary: oklch(0.238 0.006 260);
+  --secondary-foreground: oklch(0.955 0.003 60);
+  --muted: oklch(0.232 0.005 260);
+  --muted-foreground: oklch(0.715 0.008 260);
+  --accent: oklch(0.255 0.01 25);
+  --accent-foreground: oklch(0.965 0.003 60);
+  --destructive: oklch(0.675 0.195 23.5);
+  --border: oklch(1 0 0 / 11%);
+  --input: oklch(1 0 0 / 16%);
+  --ring: oklch(0.64 0.21 26.5);
+
+  --status-success: oklch(0.71 0.165 152);
+  --status-warning: oklch(0.78 0.16 74);
+  --status-info: oklch(0.72 0.155 245);
+
+  --chart-1: oklch(0.62 0.215 26.5);
+  --chart-2: oklch(0.71 0.165 152);
+  --chart-3: oklch(0.72 0.155 245);
+  --chart-4: oklch(0.78 0.16 74);
+  --chart-5: oklch(0.68 0.01 260);
+
+  --sidebar: oklch(0.162 0.004 260);
+  --sidebar-foreground: oklch(0.962 0.003 60);
+  --sidebar-primary: oklch(0.595 0.222 26.8);
+  --sidebar-primary-foreground: oklch(0.992 0 0);
+  --sidebar-accent: oklch(0.238 0.006 260);
+  --sidebar-accent-foreground: oklch(0.962 0.003 60);
+  --sidebar-border: oklch(1 0 0 / 11%);
+  --sidebar-ring: oklch(0.64 0.21 26.5);
+
+  --scrollbar-track: oklch(0.165 0.004 260);
+  --scrollbar-thumb: oklch(0.42 0.008 260);
+}
+
+@layer base {
+  html {
+    @apply font-sans antialiased;
+    accent-color: var(--primary);
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+    scroll-padding-top: 4.5rem;
+  }
+
+  * {
+    @apply border-border outline-ring/60;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    caret-color: var(--primary);
+  }
+
+  ::selection {
+    background-color: color-mix(in oklch, var(--primary) 22%, transparent);
+    color: var(--foreground);
+  }
+
+  :where(a[href], button, [tabindex]):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  /* Synchronize user-invalid border state without premature errors on load */
+  input:not([type="range"]):user-invalid {
+    border-color: var(--destructive);
+  }
+
+  /* Ensure numeric telemetry aligns cleanly */
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

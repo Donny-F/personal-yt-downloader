@@ -1,0 +1,105 @@
+# YouTube Downloader (Monorepo)
+
+Full-stack YouTube Downloader API and web workspace built with **FastAPI**, **yt-dlp**, **FFmpeg**, **PostgreSQL**, **Next.js (App Router)**, **shadcn/ui**, and **Turborepo**.
+
+## Architecture
+
+```text
+yt-downloader/
+├── apps/
+│   ├── api/                 # FastAPI + uv + SQLAlchemy (async) + Alembic + yt-dlp + FFmpeg
+│   └── web/                 # Next.js App Router + Tailwind CSS v4 + shadcn/ui
+├── packages/
+│   └── shared/              # Shared TypeScript API contracts & formatting helpers
+├── docker-compose.yml       # PostgreSQL 17
+├── turbo.json
+└── AGENTS.md                # UI component & stack conventions
+```
+
+## Features
+
+- **Video & Playlist Inspection (`POST /api/v1/info`)**:
+  - Single videos return metadata (`title`, `description`, `thumbnail`, `duration`, `channel`, `view_count`), the 4 MP3 bitrates (`96kbps`, `128kbps`, `256kbps`, `320kbps`), and **only the exact native MP4 resolutions** available on that video (with remux vs. H.264 transcode indicators).
+  - Playlists use fast `extract_flat` listing so entries appear immediately; individual tracks can be inspected or selected for batch conversion.
+  - Active/upcoming livestreams are rejected cleanly.
+- **Smart FFmpeg Pipeline**:
+  - **MP3**: Encodes with `libmp3lame` at `96 / 128 / 256 / 320 kbps`. Requests outside the standard tiers (e.g. `360kbps`) automatically map to the closest valid MP3 tier (`320kbps`) and return `matched_quality`.
+  - **MP4**: Remux-first for native H.264 + AAC streams (`-c:v copy -movflags +faststart`), falling back to `libx264` + `aac` only when the chosen resolution is VP9/AV1/Opus. **Never upscales or resizes video.**
+  - Embeds title, channel/artist, and cover thumbnail art (`mutagen` ID3v2 / MP4 atoms) and serves downloads with sanitized human-readable filenames.
+- **Async Jobs, Live SSE Progress & Caching**:
+  - Bounded in-process async worker pool backed by PostgreSQL (`jobs`, `batches`, `media_cache`).
+  - Live Server-Sent Events (`/api/v1/jobs/{id}/events`, `/api/v1/batches/{id}/events`) plus REST status snapshots.
+  - Instant cache reuse for identical `(video_id, type, matched_quality)` while files are within TTL (default `1h`), with bounded disk cache caps (`MAX_CACHE_SIZE_MB=2048`, `MAX_CACHE_FILES=200`) and automatic periodic cleanup.
+  - Playlist batches produce individual download links plus an on-demand **Download All as ZIP** endpoint (`/api/v1/batches/{id}/zip`).
+- **Next.js + shadcn/ui Workspace**:
+  - Built exclusively with official `shadcn/ui` primitives (`apps/web/src/components/ui/*`).
+  - Add more components anytime with: `pnpm --filter web dlx shadcn@latest add <component>`
+
+## Prerequisites
+
+- **Node.js** 20+ & **pnpm**
+- **uv** (Python 3.11+)
+- **FFmpeg** on your `PATH`
+- **Docker** (for PostgreSQL via `docker-compose.yml`)
+
+## Quick Start
+
+1. **Copy environment variables** (already pre-populated in `.env`):
+   ```bash
+   cp .env.example .env
+   ```
+
+2. **Start PostgreSQL**:
+   ```bash
+   pnpm db:up
+   ```
+
+3. **Install dependencies**:
+   ```bash
+   pnpm install
+   cd apps/api && uv sync
+   ```
+
+4. *(Optional)* Run Alembic migrations explicitly (tables are also auto-created on startup):
+   ```bash
+   pnpm --filter @yt-downloader/api db:upgrade
+   ```
+
+5. **Start both Next.js (`:3000`) and FastAPI (`:8000`) via Turborepo**:
+   ```bash
+   pnpm dev
+   ```
+   - Web UI: `http://localhost:3000`
+   - FastAPI Swagger Docs: `http://localhost:8000/docs`
+
+## API Endpoints
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `GET` | `/health` | Health check (`ffmpeg` + `yt-dlp` version) |
+| `POST` | `/api/v1/info` | Inspect single video or playlist (`mode`: `auto` \| `video` \| `playlist`) |
+| `POST` | `/api/v1/downloads` | Queue single video download (`{ link, option: { type, quality } }`) |
+| `GET` | `/api/v1/jobs/{id}` | Job snapshot & download URL |
+| `GET` | `/api/v1/jobs/{id}/events` | Live SSE progress stream |
+| `POST` | `/api/v1/jobs/{id}/cancel` | Cancel queued/active job |
+| `POST` | `/api/v1/jobs/{id}/retry` | Retry failed/cancelled/expired job |
+| `GET` | `/api/v1/jobs/{id}/file` | Download converted MP3/MP4 file |
+| `POST` | `/api/v1/batches` | Queue playlist batch conversion |
+| `GET` | `/api/v1/batches` | List recent batches |
+| `GET` | `/api/v1/batches/{id}` | Batch snapshot + child jobs |
+| `GET` | `/api/v1/batches/{id}/events` | Live SSE batch progress stream |
+| `GET` | `/api/v1/batches/{id}/zip` | Download all completed batch files as `.zip` |
+| `GET` | `/api/v1/history` | Paginated, filterable job history |
+| `DELETE` | `/api/v1/history/{id}` | Delete history entry (and unreferenced file) |
+
+## Commands
+
+```bash
+pnpm dev        # Run web + api natively with Turborepo
+pnpm build      # Build all workspaces
+pnpm typecheck  # Type-check all workspaces
+pnpm lint       # Lint web (ESLint) + api (Ruff)
+pnpm test       # Run backend pytest suite
+pnpm db:up      # Start PostgreSQL container
+pnpm db:down    # Stop PostgreSQL container
+```

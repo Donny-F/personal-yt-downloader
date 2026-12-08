@@ -1,0 +1,647 @@
+from __future__ import annotations
+
+import asyncio
+import io
+import threading
+import zipfile
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.models import Batch, Job, MediaCache, utcnow
+from app.schemas import (
+    Mp4QualityOption,
+    PlaylistEntryItem,
+    PlaylistInfoResponse,
+    VideoInfoResponse,
+)
+from app.services import youtube
+from app.services.worker import worker_manager
+
+
+def _sample_video_info(video_id: str = "dQw4w9WgXcQ", title: str = "Sample Track") -> VideoInfoResponse:
+    return VideoInfoResponse(
+        video_id=video_id,
+        url=f"https://www.youtube.com/watch?v={video_id}",
+        title=title,
+        description="Test description",
+        thumbnail=f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
+        duration=212,
+        channel="Test Channel",
+        view_count=123456,
+        upload_date="20240101",
+        mp4_qualities=[
+            Mp4QualityOption(
+                quality="1080p",
+                height=1080,
+                fps=60.0,
+                vcodec="avc1.64002a",
+                needs_transcode=False,
+                filesize_approx=50_000_000,
+            ),
+            Mp4QualityOption(
+                quality="720p",
+                height=720,
+                fps=30.0,
+                vcodec="avc1.4d401f",
+                needs_transcode=False,
+                filesize_approx=25_000_000,
+            ),
+        ],
+    )
+
+
+def _sample_playlist_info(playlist_id: str = "PLtest123456") -> PlaylistInfoResponse:
+    return PlaylistInfoResponse(
+        playlist_id=playlist_id,
+        url=f"https://www.youtube.com/playlist?list={playlist_id}",
+        title="My Test Playlist",
+        description="Playlist description",
+        thumbnail="https://i.ytimg.com/vi/vid00000001/hqdefault.jpg",
+        channel="Playlist Owner",
+        entry_count=2,
+        entries=[
+            PlaylistEntryItem(
+                index=1,
+                video_id="vid00000001",
+                url="https://www.youtube.com/watch?v=vid00000001",
+                title="Same Title",
+                thumbnail="https://i.ytimg.com/vi/vid00000001/hqdefault.jpg",
+                duration=120,
+                channel="Playlist Owner",
+                is_live=False,
+            ),
+            PlaylistEntryItem(
+                index=2,
+                video_id="vid00000002",
+                url="https://www.youtube.com/watch?v=vid00000002",
+                title="Same Title",
+                thumbnail="https://i.ytimg.com/vi/vid00000002/hqdefault.jpg",
+                duration=180,
+                channel="Playlist Owner",
+                is_live=False,
+            ),
+        ],
+    )
+
+
+async def _wait_for_job_terminal(
+    client: httpx.AsyncClient,
+    job_id: str,
+    timeout: float = 5.0,
+) -> dict[str, Any]:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        resp = await client.get(f"/api/v1/jobs/{job_id}")
+        assert resp.status_code == 200
+        data = resp.json()
+        if data["status"] in ("completed", "failed", "cancelled"):
+            return data
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"Job {job_id} did not reach terminal status within {timeout}s")
+
+
+async def _wait_for_batch_terminal(
+    client: httpx.AsyncClient,
+    batch_id: str,
+    timeout: float = 5.0,
+) -> dict[str, Any]:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        resp = await client.get(f"/api/v1/batches/{batch_id}")
+        assert resp.status_code == 200
+        data = resp.json()
+        if data["status"] in ("completed", "partial_failed", "failed", "cancelled"):
+            return data
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"Batch {batch_id} did not reach terminal status within {timeout}s")
+
+
+@pytest.mark.asyncio
+async def test_health_endpoint(client: httpx.AsyncClient) -> None:
+    resp = await client.get("/health")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert isinstance(body["ffmpeg"], bool)
+    assert isinstance(body["yt_dlp_version"], str) and body["yt_dlp_version"]
+
+
+@pytest.mark.asyncio
+async def test_info_video_caching_refresh_and_errors(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+
+    def fake_fetch_video(url: str) -> VideoInfoResponse:
+        nonlocal calls
+        calls += 1
+        return _sample_video_info()
+
+    monkeypatch.setattr(youtube, "fetch_video_info", fake_fetch_video)
+
+    # First call hits yt-dlp
+    r1 = await client.post(
+        "/api/v1/info",
+        json={"link": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
+    )
+    assert r1.status_code == 200
+    body1 = r1.json()
+    assert body1["kind"] == "video"
+    assert body1["cached"] is False
+    assert body1["video_id"] == "dQw4w9WgXcQ"
+    assert calls == 1
+
+    # Second call uses cache
+    r2 = await client.post(
+        "/api/v1/info",
+        json={"link": "https://youtu.be/dQw4w9WgXcQ?list=PLxyz"},
+    )
+    assert r2.status_code == 200
+    body2 = r2.json()
+    assert body2["cached"] is True
+    assert body2["has_playlist"] is True
+    assert body2["playlist_id"] == "PLxyz"
+    assert calls == 1
+
+    # refresh=True bypasses cache
+    r3 = await client.post(
+        "/api/v1/info",
+        json={"link": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "refresh": True},
+    )
+    assert r3.status_code == 200
+    assert r3.json()["cached"] is False
+    assert calls == 2
+
+    # Invalid URL -> 400
+    r_bad = await client.post("/api/v1/info", json={"link": "https://example.com/video"})
+    assert r_bad.status_code == 400
+
+    # Livestream rejected -> 422
+    def fake_live(_url: str) -> VideoInfoResponse:
+        raise youtube.LivestreamNotSupportedError("Active or upcoming livestreams are not supported.")
+
+    monkeypatch.setattr(youtube, "fetch_video_info", fake_live)
+    r_live = await client.post(
+        "/api/v1/info",
+        json={"link": "https://www.youtube.com/watch?v=liveVideo001"},
+    )
+    assert r_live.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_info_playlist_mode(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+
+    def fake_playlist(_url: str) -> PlaylistInfoResponse:
+        nonlocal calls
+        calls += 1
+        return _sample_playlist_info()
+
+    monkeypatch.setattr(youtube, "fetch_playlist_info", fake_playlist)
+
+    r1 = await client.post(
+        "/api/v1/info",
+        json={"link": "https://www.youtube.com/playlist?list=PLtest123456"},
+    )
+    assert r1.status_code == 200
+    assert r1.json()["kind"] == "playlist"
+    assert r1.json()["entry_count"] == 2
+    assert r1.json()["cached"] is False
+    assert calls == 1
+
+    # mode="playlist" on watch+list URL hits cached playlist
+    r2 = await client.post(
+        "/api/v1/info",
+        json={
+            "link": "https://www.youtube.com/watch?v=vid00000001&list=PLtest123456",
+            "mode": "playlist",
+        },
+    )
+    assert r2.status_code == 200
+    assert r2.json()["kind"] == "playlist"
+    assert r2.json()["cached"] is True
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_download_lifecycle_cache_hit_file_sse_and_safe_delete(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(youtube, "fetch_video_info", lambda _url: _sample_video_info())
+
+    convert_calls = 0
+
+    def fake_download_and_convert(**kwargs: Any) -> Path:
+        nonlocal convert_calls
+        convert_calls += 1
+        out: Path = kwargs["output_path"]
+        out.parent.mkdir(parents=True, exist_ok=True)
+        kwargs["progress_cb"]("downloading", 45.0, 125_000.0, 3)
+        kwargs["progress_cb"]("converting", 85.0, None, None)
+        out.write_bytes(b"FAKE-MP3-PAYLOAD")
+        return out
+
+    monkeypatch.setattr(youtube, "download_and_convert", fake_download_and_convert)
+
+    # Request 360kbps -> closest match is 320kbps
+    resp = await client.post(
+        "/api/v1/downloads",
+        json={
+            "link": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "option": {"type": "mp3", "quality": "360kbps"},
+        },
+    )
+    assert resp.status_code == 200
+    job1 = resp.json()
+    assert job1["matched_quality"] == "320kbps"
+    assert job1["cache_hit"] is False
+
+    done1 = await _wait_for_job_terminal(client, job1["id"])
+    assert done1["status"] == "completed"
+    assert done1["file_available"] is True
+    assert done1["download_url"] == f"/api/v1/jobs/{job1['id']}/file"
+    assert convert_calls == 1
+
+    # Download physical file with RFC 5987 Content-Disposition
+    file_resp = await client.get(done1["download_url"])
+    assert file_resp.status_code == 200
+    assert file_resp.content == b"FAKE-MP3-PAYLOAD"
+    assert file_resp.headers["content-type"].startswith("audio/mpeg")
+    assert "filename*=UTF-8''" in file_resp.headers["content-disposition"]
+
+    # SSE endpoint emits initial terminal snapshot and closes
+    sse_resp = await client.get(f"/api/v1/jobs/{job1['id']}/events")
+    assert sse_resp.status_code == 200
+    assert "event: job" in sse_resp.text
+    assert '"status": "completed"' in sse_resp.text
+
+    # Second identical download hits cache immediately without running worker
+    resp2 = await client.post(
+        "/api/v1/downloads",
+        json={
+            "link": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "option": {"type": "mp3", "quality": "320kbps"},
+        },
+    )
+    assert resp2.status_code == 200
+    job2 = resp2.json()
+    assert job2["cache_hit"] is True
+    assert job2["status"] == "completed"
+    assert job2["file_available"] is True
+    assert convert_calls == 1
+
+    # Safe deletion: deleting job1 keeps physical file alive for job2
+    del1 = await client.delete(f"/api/v1/history/{job1['id']}")
+    assert del1.status_code == 200
+    assert del1.json() == {"deleted": True, "id": job1["id"]}
+
+    file_resp2 = await client.get(f"/api/v1/jobs/{job2['id']}/file")
+    assert file_resp2.status_code == 200
+    assert file_resp2.content == b"FAKE-MP3-PAYLOAD"
+
+    # Deleting job2 removes the last reference and deletes the physical file
+    del2 = await client.delete(f"/api/v1/history/{job2['id']}")
+    assert del2.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_cancel_and_retry_job(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        youtube,
+        "fetch_video_info",
+        lambda _url: _sample_video_info("cancelVid001", "Slow Video"),
+    )
+
+    started = threading.Event()
+
+    def slow_download(**kwargs: Any) -> Path:
+        cancel_event: threading.Event = kwargs["cancel_event"]
+        started.set()
+        if cancel_event.wait(timeout=5.0):
+            raise youtube.JobCancelledError("Cancelled by test")
+        raise AssertionError("Expected cancellation")
+
+    monkeypatch.setattr(youtube, "download_and_convert", slow_download)
+
+    resp = await client.post(
+        "/api/v1/downloads",
+        json={
+            "link": "https://www.youtube.com/watch?v=cancelVid001",
+            "option": {"type": "mp4", "quality": "1080p"},
+        },
+    )
+    assert resp.status_code == 200
+    job_id = resp.json()["id"]
+
+    # Wait until worker thread actually starts download
+    for _ in range(100):
+        if started.is_set():
+            break
+        await asyncio.sleep(0.02)
+    assert started.is_set()
+
+    cancel_resp = await client.post(f"/api/v1/jobs/{job_id}/cancel")
+    assert cancel_resp.status_code == 200
+    assert cancel_resp.json()["status"] == "cancelled"
+
+    # Retry with succeeding implementation
+    def fast_download(**kwargs: Any) -> Path:
+        out: Path = kwargs["output_path"]
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"FAKE-MP4-DATA")
+        return out
+
+    monkeypatch.setattr(youtube, "download_and_convert", fast_download)
+
+    retry_resp = await client.post(f"/api/v1/jobs/{job_id}/retry")
+    assert retry_resp.status_code == 200
+    assert retry_resp.json()["status"] == "queued"
+
+    done = await _wait_for_job_terminal(client, job_id)
+    assert done["status"] == "completed"
+    assert done["file_available"] is True
+
+
+@pytest.mark.asyncio
+async def test_batch_download_zip_and_history_filters(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(youtube, "fetch_playlist_info", lambda _url: _sample_playlist_info())
+
+    def fake_download_and_convert(**kwargs: Any) -> Path:
+        out: Path = kwargs["output_path"]
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(f"AUDIO-{kwargs['video_id']}".encode())
+        return out
+
+    monkeypatch.setattr(youtube, "download_and_convert", fake_download_and_convert)
+
+    resp = await client.post(
+        "/api/v1/batches",
+        json={
+            "link": "https://www.youtube.com/playlist?list=PLtest123456",
+            "option": {"type": "mp3", "quality": "128kbps"},
+        },
+    )
+    assert resp.status_code == 200
+    batch_id = resp.json()["id"]
+
+    done_batch = await _wait_for_batch_terminal(client, batch_id)
+    assert done_batch["status"] == "completed"
+    assert done_batch["completed_items"] == 2
+    assert done_batch["zip_ready"] is True
+    assert done_batch["zip_download_url"] == f"/api/v1/batches/{batch_id}/zip"
+
+    # List batches includes our batch
+    list_resp = await client.get("/api/v1/batches")
+    assert list_resp.status_code == 200
+    assert any(b["id"] == batch_id for b in list_resp.json())
+
+    # Batch SSE stream returns terminal event and closes
+    sse_resp = await client.get(f"/api/v1/batches/{batch_id}/events")
+    assert sse_resp.status_code == 200
+    assert "event: batch" in sse_resp.text
+
+    # Download ZIP archive and verify duplicate filenames are deduplicated
+    zip_resp = await client.get(done_batch["zip_download_url"])
+    assert zip_resp.status_code == 200
+    assert zip_resp.headers["content-type"].startswith("application/zip")
+
+    with zipfile.ZipFile(io.BytesIO(zip_resp.content)) as zf:
+        names = sorted(zf.namelist())
+        assert len(names) == 2
+        assert names[0] == "Same Title [128kbps] (2).mp3"
+        assert names[1] == "Same Title [128kbps].mp3"
+        payloads = {zf.read(n) for n in names}
+        assert payloads == {b"AUDIO-vid00000001", b"AUDIO-vid00000002"}
+
+    # History filters
+    h_all = await client.get("/api/v1/history", params={"media_type": "mp3", "q": "Same Title"})
+    assert h_all.status_code == 200
+    assert h_all.json()["total"] == 2
+
+    h_mp4 = await client.get("/api/v1/history", params={"media_type": "mp4"})
+    assert h_mp4.status_code == 200
+    assert h_mp4.json()["total"] == 0
+
+    h_paged = await client.get("/api/v1/history", params={"limit": 1, "offset": 1})
+    assert h_paged.status_code == 200
+    assert h_paged.json()["total"] == 2
+    assert len(h_paged.json()["items"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_recover_interrupted_jobs_and_ttl_cleanup(
+    client: httpx.AsyncClient,
+    tmp_path: Path,
+    db_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    _ = client  # ensures worker_manager is wired with db_session_factory & tmp storage
+    expired_file = tmp_path / "storage" / "media" / "old.mp3"
+    expired_file.parent.mkdir(parents=True, exist_ok=True)
+    expired_file.write_bytes(b"expired-data")
+
+    expired_zip = tmp_path / "storage" / "zips" / "old_batch.zip"
+    expired_zip.parent.mkdir(parents=True, exist_ok=True)
+    expired_zip.write_bytes(b"PK-fake-zip")
+
+    past = utcnow() - timedelta(hours=2)
+
+    async with db_session_factory() as session:
+        batch = Batch(
+            id="batchrecover01",
+            playlist_id="PLrec",
+            source_url="https://www.youtube.com/playlist?list=PLrec",
+            title="Interrupted Batch",
+            media_type="mp3",
+            requested_quality="128kbps",
+            status="processing",
+            total_items=1,
+            zip_path=str(expired_zip),
+            updated_at=past,
+        )
+        stuck_job = Job(
+            id="jobstuck0001",
+            batch_id=batch.id,
+            video_id="stuckVid001",
+            source_url="https://www.youtube.com/watch?v=stuckVid001",
+            title="Stuck",
+            media_type="mp3",
+            requested_quality="128kbps",
+            status="downloading",
+            stage="downloading",
+            progress=42.0,
+        )
+        old_job = Job(
+            id="jobexpired01",
+            video_id="expVid00001",
+            source_url="https://www.youtube.com/watch?v=expVid00001",
+            title="Expired",
+            media_type="mp3",
+            requested_quality="128kbps",
+            matched_quality="128kbps",
+            status="completed",
+            stage="completed",
+            progress=100.0,
+            file_path=str(expired_file),
+            expires_at=past,
+        )
+        old_cache = MediaCache(
+            cache_key="video:expired1234",
+            kind="video",
+            source_id="expired1234",
+            payload={"kind": "video"},
+            expires_at=past,
+        )
+        session.add_all([batch, stuck_job, old_job, old_cache])
+        await session.commit()
+
+    recovered = await worker_manager.recover_interrupted_jobs()
+    assert recovered == 1
+
+    async with db_session_factory() as session:
+        j = await session.get(Job, "jobstuck0001")
+        b = await session.get(Batch, "batchrecover01")
+        assert j is not None and j.status == "failed"
+        assert b is not None and b.status == "failed"
+
+    summary = await worker_manager.run_cleanup_once()
+    assert summary["deleted_cache"] == 1
+    assert summary["deleted_files"] == 1
+    assert summary["deleted_zips"] == 1
+    assert not expired_file.exists()
+    assert not expired_zip.exists()
+
+
+async def test_cache_eviction_by_file_count_and_size(
+    client: httpx.AsyncClient,
+    tmp_path: Path,
+    db_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.config import settings
+
+    _ = client
+    assert settings.file_ttl_hours == 1.0
+    assert settings.max_cache_files == 200
+    assert settings.max_cache_size_mb == 2048
+
+    media_dir = tmp_path / "storage" / "media"
+    zip_dir = tmp_path / "storage" / "zips"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    zip_dir.mkdir(parents=True, exist_ok=True)
+
+    f1 = media_dir / "oldest.mp3"
+    f2 = media_dir / "middle.mp3"
+    f3 = media_dir / "newest.mp3"
+    z1 = zip_dir / "old_batch.zip"
+
+    # 600 KB each (~1.8 MB total media) + 600 KB zip (~2.4 MB total)
+    chunk = b"x" * (600 * 1024)
+    f1.write_bytes(chunk)
+    f2.write_bytes(chunk)
+    f3.write_bytes(chunk)
+    z1.write_bytes(chunk)
+
+    now = utcnow()
+    async with db_session_factory() as session:
+        batch = Batch(
+            id="batchevict01",
+            playlist_id="PLevict",
+            source_url="https://www.youtube.com/playlist?list=PLevict",
+            title="Evict Batch",
+            media_type="mp3",
+            requested_quality="320kbps",
+            status="completed",
+            total_items=1,
+            completed_items=1,
+            zip_path=str(z1),
+            updated_at=now - timedelta(minutes=30),
+        )
+        j1 = Job(
+            id="jobevict0001",
+            video_id="evictVid001",
+            source_url="https://www.youtube.com/watch?v=evictVid001",
+            title="Oldest Track",
+            media_type="mp3",
+            requested_quality="320kbps",
+            matched_quality="320kbps",
+            status="completed",
+            stage="completed",
+            progress=100.0,
+            file_path=str(f1),
+            file_size=len(chunk),
+            completed_at=now - timedelta(minutes=40),
+            expires_at=now + timedelta(minutes=20),
+        )
+        j2 = Job(
+            id="jobevict0002",
+            video_id="evictVid002",
+            source_url="https://www.youtube.com/watch?v=evictVid002",
+            title="Middle Track",
+            media_type="mp3",
+            requested_quality="320kbps",
+            matched_quality="320kbps",
+            status="completed",
+            stage="completed",
+            progress=100.0,
+            file_path=str(f2),
+            file_size=len(chunk),
+            completed_at=now - timedelta(minutes=20),
+            expires_at=now + timedelta(minutes=40),
+        )
+        j3 = Job(
+            id="jobevict0003",
+            video_id="evictVid003",
+            source_url="https://www.youtube.com/watch?v=evictVid003",
+            title="Newest Track",
+            media_type="mp3",
+            requested_quality="320kbps",
+            matched_quality="320kbps",
+            status="completed",
+            stage="completed",
+            progress=100.0,
+            file_path=str(f3),
+            file_size=len(chunk),
+            completed_at=now,
+            expires_at=now + timedelta(hours=1),
+        )
+        session.add_all([batch, j1, j2, j3])
+        await session.commit()
+
+    # 1. File count limit = 2 -> evicts oldest (f1) while keeping f2 & f3
+    monkeypatch.setattr(settings, "max_cache_files", 2)
+    monkeypatch.setattr(settings, "max_cache_size_mb", 0)
+    res_count = await worker_manager.enforce_cache_limits(protect_file_paths={str(f3)})
+    assert res_count["evicted_files"] == 1
+    assert not f1.exists()
+    assert f2.exists() and f3.exists()
+
+    # History row for j1 remains intact, just marked unavailable on disk
+    hist_resp = await client.get("/api/v1/jobs/jobevict0001")
+    assert hist_resp.status_code == 200
+    assert hist_resp.json()["file_available"] is False
+
+    # 2. Size limit = 1 MB -> evicts ZIP first, then f2, while protecting f3
+    monkeypatch.setattr(settings, "max_cache_files", 0)
+    monkeypatch.setattr(settings, "max_cache_size_mb", 1)
+    res_size = await worker_manager.enforce_cache_limits(protect_file_paths={str(f3)})
+    assert res_size["evicted_zips"] == 1
+    assert res_size["evicted_files"] == 1
+    assert not z1.exists()
+    assert not f2.exists()
+    assert f3.exists()
