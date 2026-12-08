@@ -6,6 +6,8 @@ import {
   Archive,
   ArrowDownToLine,
   Ban,
+  Check,
+  CheckCheck,
   CheckCircle2,
   ChevronDown,
   Clock,
@@ -54,9 +56,17 @@ interface DownloadQueueProps {
   jobs: JobResponse[];
   batches: BatchResponse[];
   busyJobIds: Set<string>;
+  downloadedJobAt: Map<string, number>;
+  downloadedBatchAt: Map<string, number>;
+  batchDownloadedTrackIds: Map<string, Set<string>>;
   isInitialLoading: boolean;
   onCancelJob: (jobId: string) => void;
   onRetryJob: (jobId: string) => void;
+  onMarkJobDownloaded: (jobId: string, batchId?: string | null) => void;
+  onMarkBatchDownloaded: (batchId: string) => void;
+  onDismissJob: (jobId: string) => void;
+  onDismissBatch: (batchId: string) => void;
+  onClearFinished: () => void;
 }
 
 function clampProgress(value: number | null | undefined): number {
@@ -179,15 +189,21 @@ function BatchStatusBadge({ status }: { status: BatchStatus }) {
 function JobRow({
   job,
   isBusy,
+  isDownloaded = false,
   compact = false,
   onCancel,
   onRetry,
+  onMarkDownloaded,
+  onDismiss,
 }: {
   job: JobResponse;
   isBusy: boolean;
+  isDownloaded?: boolean;
   compact?: boolean;
   onCancel: (jobId: string) => void;
   onRetry: (jobId: string) => void;
+  onMarkDownloaded: () => void;
+  onDismiss?: () => void;
 }) {
   const progress = clampProgress(job.progress);
   const quality = formatQualityDisplay(
@@ -293,6 +309,25 @@ function JobRow({
 
               <JobStatusBadge status={job.status} />
 
+              {isDownloaded ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Badge
+                      variant="secondary"
+                      className="h-5 gap-1 text-[10px] text-muted-foreground"
+                    >
+                      <Check aria-hidden="true" className="size-2.5" />
+                      Downloaded
+                    </Badge>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">
+                    {compact
+                      ? "Downloaded on this device."
+                      : "Downloaded. Clears automatically on refresh or after 2 minutes."}
+                  </TooltipContent>
+                </Tooltip>
+              ) : null}
+
               {job.channel && !compact ? (
                 <span className="truncate text-xs text-muted-foreground">
                   {job.channel}
@@ -306,6 +341,7 @@ function JobRow({
         <div className="flex shrink-0 items-center gap-1.5 self-end sm:self-center">
           {job.file_available && downloadHref ? (
             <Button
+              variant={isDownloaded ? "outline" : "default"}
               size={compact ? "xs" : "sm"}
               asChild
               className="gap-1.5"
@@ -313,10 +349,15 @@ function JobRow({
               <a
                 href={downloadHref}
                 download={job.file_name || undefined}
-                aria-label={`Download ${job.title}`}
+                onClick={onMarkDownloaded}
+                aria-label={`${isDownloaded ? "Download again" : "Download"} ${job.title}`}
               >
-                <Download aria-hidden="true" className="size-3.5" />
-                Download
+                {isDownloaded ? (
+                  <Check aria-hidden="true" className="size-3.5" />
+                ) : (
+                  <Download aria-hidden="true" className="size-3.5" />
+                )}
+                {isDownloaded ? "Downloaded" : "Download"}
               </a>
             </Button>
           ) : null}
@@ -357,6 +398,26 @@ function JobRow({
               )}
               Retry
             </Button>
+          ) : null}
+
+          {!isActive && !compact && onDismiss ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={onDismiss}
+                  aria-label={`Dismiss ${job.title} from queue`}
+                  className="text-muted-foreground hover:text-foreground"
+                >
+                  <X aria-hidden="true" className="size-3.5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                Dismiss from queue (stays in history)
+              </TooltipContent>
+            </Tooltip>
           ) : null}
         </div>
       </div>
@@ -400,19 +461,33 @@ function JobRow({
 function BatchCard({
   batch,
   busyJobIds,
+  isDownloaded,
+  downloadedTrackIds,
   onCancelJob,
   onRetryJob,
+  onMarkJobDownloaded,
+  onMarkBatchDownloaded,
+  onDismissBatch,
 }: {
   batch: BatchResponse;
   busyJobIds: Set<string>;
+  isDownloaded: boolean;
+  downloadedTrackIds: Set<string>;
   onCancelJob: (jobId: string) => void;
   onRetryJob: (jobId: string) => void;
+  onMarkJobDownloaded: (jobId: string) => void;
+  onMarkBatchDownloaded: () => void;
+  onDismissBatch: () => void;
 }) {
   const [open, setOpen] = React.useState(
     () => !isTerminalBatchStatus(batch.status),
   );
   const progress = clampProgress(batch.progress);
   const zipHref = resolveFileUrl(batch.zip_download_url);
+  const isBatchFinished =
+    isTerminalBatchStatus(batch.status) &&
+    (batch.jobs.length === 0 ||
+      batch.jobs.every((job) => isTerminalJobStatus(job.status)));
 
   return (
     <Card>
@@ -437,6 +512,23 @@ function BatchCard({
                 {batch.requested_quality}
               </Badge>
               <BatchStatusBadge status={batch.status} />
+              {isDownloaded ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Badge
+                      variant="secondary"
+                      className="gap-1 text-[10px] text-muted-foreground"
+                    >
+                      <Check aria-hidden="true" className="size-2.5" />
+                      Downloaded
+                    </Badge>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">
+                    Downloaded. Clears automatically on refresh or after 2
+                    minutes.
+                  </TooltipContent>
+                </Tooltip>
+              ) : null}
             </div>
 
             <CardTitle className="truncate text-sm font-semibold sm:text-base">
@@ -458,16 +550,26 @@ function BatchCard({
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5">
             {batch.zip_ready && zipHref ? (
-              <Button size="sm" asChild className="gap-1.5">
+              <Button
+                variant={isDownloaded ? "outline" : "default"}
+                size="sm"
+                asChild
+                className="gap-1.5"
+              >
                 <a
                   href={zipHref}
                   download
-                  aria-label={`Download all tracks in ${batch.title} as ZIP`}
+                  onClick={onMarkBatchDownloaded}
+                  aria-label={`${isDownloaded ? "Download ZIP again for" : "Download all tracks in"} ${batch.title}`}
                 >
-                  <Archive aria-hidden="true" className="size-3.5" />
-                  Download All as ZIP
+                  {isDownloaded ? (
+                    <Check aria-hidden="true" className="size-3.5" />
+                  ) : (
+                    <Archive aria-hidden="true" className="size-3.5" />
+                  )}
+                  {isDownloaded ? "ZIP Downloaded" : "Download All as ZIP"}
                 </a>
               </Button>
             ) : (
@@ -493,6 +595,26 @@ function BatchCard({
                 </TooltipContent>
               </Tooltip>
             )}
+
+            {isBatchFinished ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={onDismissBatch}
+                    aria-label={`Dismiss ${batch.title} batch from queue`}
+                    className="text-muted-foreground hover:text-foreground"
+                  >
+                    <X aria-hidden="true" className="size-3.5" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="top">
+                  Dismiss from queue (tracks stay in history)
+                </TooltipContent>
+              </Tooltip>
+            ) : null}
           </div>
         </div>
 
@@ -531,8 +653,10 @@ function BatchCard({
                   job={job}
                   compact
                   isBusy={busyJobIds.has(job.id)}
+                  isDownloaded={isDownloaded || downloadedTrackIds.has(job.id)}
                   onCancel={onCancelJob}
                   onRetry={onRetryJob}
+                  onMarkDownloaded={() => onMarkJobDownloaded(job.id)}
                 />
               ))}
             </div>
@@ -547,16 +671,28 @@ export function DownloadQueue({
   jobs,
   batches,
   busyJobIds,
+  downloadedJobAt,
+  downloadedBatchAt,
+  batchDownloadedTrackIds,
   isInitialLoading,
   onCancelJob,
   onRetryJob,
+  onMarkJobDownloaded,
+  onMarkBatchDownloaded,
+  onDismissJob,
+  onDismissBatch,
+  onClearFinished,
 }: DownloadQueueProps) {
   const activeSingleCount = jobs.filter(
     (j) => !isTerminalJobStatus(j.status),
   ).length;
   const activeBatchCount = batches.filter(
-    (b) => !isTerminalBatchStatus(b.status),
+    (b) =>
+      !isTerminalBatchStatus(b.status) ||
+      b.jobs.some((j) => !isTerminalJobStatus(j.status)),
   ).length;
+  const finishedCount =
+    jobs.length - activeSingleCount + (batches.length - activeBatchCount);
   const totalActive = activeSingleCount + activeBatchCount;
   const hasItems = jobs.length > 0 || batches.length > 0;
 
@@ -583,10 +719,23 @@ export function DownloadQueue({
             </Badge>
           ) : hasItems ? (
             <Badge variant="secondary" className="font-mono text-xs tabular-nums">
-              {jobs.length + batches.length} recent
+              {jobs.length + batches.length} on this device
             </Badge>
           ) : null}
         </div>
+
+        {finishedCount > 0 ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={onClearFinished}
+            className="gap-1.5 text-muted-foreground hover:text-foreground"
+          >
+            <CheckCheck aria-hidden="true" className="size-3.5" />
+            Clear finished
+          </Button>
+        ) : null}
       </div>
 
       {isInitialLoading && !hasItems ? (
@@ -609,11 +758,11 @@ export function DownloadQueue({
               className="size-6 text-muted-foreground"
             />
             <p className="text-sm font-medium text-foreground">
-              Queue is ready
+              Your queue is empty
             </p>
             <p className="max-w-md text-xs text-muted-foreground">
-              Queued conversions and playlist ZIP batches stream real-time
-              download speed, ETA, and FFmpeg progress here.
+              Conversions you start on this device stream live progress here and
+              auto-clear after you download them.
             </p>
           </CardContent>
         </Card>
@@ -624,8 +773,17 @@ export function DownloadQueue({
               key={batch.id}
               batch={batch}
               busyJobIds={busyJobIds}
+              isDownloaded={downloadedBatchAt.has(batch.id)}
+              downloadedTrackIds={
+                batchDownloadedTrackIds.get(batch.id) ?? new Set<string>()
+              }
               onCancelJob={onCancelJob}
               onRetryJob={onRetryJob}
+              onMarkJobDownloaded={(jobId) =>
+                onMarkJobDownloaded(jobId, batch.id)
+              }
+              onMarkBatchDownloaded={() => onMarkBatchDownloaded(batch.id)}
+              onDismissBatch={() => onDismissBatch(batch.id)}
             />
           ))}
 
@@ -637,8 +795,11 @@ export function DownloadQueue({
                     key={job.id}
                     job={job}
                     isBusy={busyJobIds.has(job.id)}
+                    isDownloaded={downloadedJobAt.has(job.id)}
                     onCancel={onCancelJob}
                     onRetry={onRetryJob}
+                    onMarkDownloaded={() => onMarkJobDownloaded(job.id, null)}
+                    onDismiss={() => onDismissJob(job.id)}
                   />
                 ))}
               </div>
