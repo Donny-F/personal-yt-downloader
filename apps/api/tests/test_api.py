@@ -645,3 +645,18 @@ async def test_cache_eviction_by_file_count_and_size(
     assert not z1.exists()
     assert not f2.exists()
     assert f3.exists()
+
+
+def test_local_ip_extends_cors_origins() -> None:
+    from app.config import Settings
+
+    cfg = Settings(
+        _env_file=None,
+        local_ip="192.168.1.50, http://my-pc.local:3000, https://yt.tailnet.ts.net",
+        web_port=3000,
+    )
+    assert "http://localhost:3000" in cfg.cors_origin_list
+    assert "http://192.168.1.50:3000" in cfg.cors_origin_list
+    assert "http://my-pc.local:3000" in cfg.cors_origin_list
+    assert "https://yt.tailnet.ts.net" in cfg.cors_origin_list
+    assert "https://yt.tailnet.ts.net:3000" not in cfg.cors_origin_list

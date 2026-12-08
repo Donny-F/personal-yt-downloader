@@ -67,6 +67,14 @@ yt-downloader/
    - Web UI: `http://localhost:3000`
    - FastAPI Swagger Docs: `http://localhost:8000/docs`
 
+## LAN / Phone Access
+
+Both Next.js (`0.0.0.0:3000`) and FastAPI (`0.0.0.0:8000`) bind to all local interfaces by default:
+
+1. Find your PC's LAN IP (e.g. `ipconfig` on Windows, `ip a` / `ifconfig` on macOS/Linux).
+2. *(Optional)* Set `LOCAL_IP=<your-pc-ip>` in the root `.env` (local IPv4 addresses are also auto-detected in `apps/web/next.config.ts`, and private LAN IPs are allowed automatically by FastAPI CORS; setting `LOCAL_IP` is handy for custom hostnames, VPN/Tailscale IPs, or explicit overrides).
+3. Open `http://<your-pc-ip>:3000` from your phone on the same Wi-Fi/LAN. The frontend automatically points API calls to `http://<your-pc-ip>:8000` while keeping `localhost` working on your PC.
+
 ## Switching to PostgreSQL (Optional / Deployment)
 
 The backend stays dual-compatible with SQLite and PostgreSQL (verified automatically in `apps/api/tests/test_db_portability.py`). To switch to PostgreSQL later:

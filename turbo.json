@@ -1,6 +1,12 @@
 {
   "$schema": "https://turborepo.com/schema.json",
   "ui": "tui",
+  "globalPassThroughEnv": [
+    "LOCAL_IP",
+    "ALLOWED_DEV_ORIGINS",
+    "NEXT_PUBLIC_API_URL",
+    "WEB_PORT"
+  ],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
