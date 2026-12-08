@@ -232,7 +232,7 @@ export function VideoPreviewCard({
             ) : null}
           </div>
 
-          {video.has_playlist ? (
+          {video.has_playlist && video.playlist_id ? (
             <Alert className="border-border bg-muted/40">
               <ListVideo aria-hidden="true" className="size-4 text-primary" />
               <AlertTitle>Playlist detected in this link</AlertTitle>

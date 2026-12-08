@@ -624,11 +624,16 @@ export function DownloaderWorkspace() {
 
   const handleSwitchToPlaylist = React.useCallback(() => {
     if (!mediaInfo || mediaInfo.kind !== "video") return;
-    void handleInspect(mediaInfo.url, {
+    const playlistUrl = mediaInfo.playlist_id
+      ? `https://www.youtube.com/playlist?list=${encodeURIComponent(mediaInfo.playlist_id)}`
+      : url.trim();
+    if (!playlistUrl) return;
+    setUrl(playlistUrl);
+    void handleInspect(playlistUrl, {
       mode: "playlist",
       refresh: forceRefresh,
     });
-  }, [forceRefresh, handleInspect, mediaInfo]);
+  }, [forceRefresh, handleInspect, mediaInfo, url]);
 
   const handleInspectPlaylistVideo = React.useCallback(
     (entryUrl: string) => {
