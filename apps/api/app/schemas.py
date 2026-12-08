@@ -2,9 +2,19 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
+
+
+def _ensure_utc_datetime(value: datetime) -> datetime:
+    """Attach UTC to naive datetimes (e.g. SQLite reads) and normalize aware ones to UTC."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+UtcDatetime = Annotated[datetime, AfterValidator(_ensure_utc_datetime)]
 
 MediaType = Literal["mp3", "mp4"]
 Mp3Quality = Literal["96kbps", "128kbps", "256kbps", "320kbps"]
@@ -130,10 +140,10 @@ class JobResponse(BaseModel):
     file_available: bool = False
     cache_hit: bool = False
     error_message: str | None = None
-    expires_at: datetime | None = None
-    created_at: datetime
-    updated_at: datetime
-    completed_at: datetime | None = None
+    expires_at: UtcDatetime | None = None
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+    completed_at: UtcDatetime | None = None
 
     @classmethod
     def from_orm_job(cls, job: object) -> JobResponse:
@@ -141,9 +151,7 @@ class JobResponse(BaseModel):
 
         assert isinstance(job, Job)
         now = datetime.now(UTC)
-        expires = job.expires_at
-        if expires is not None and expires.tzinfo is None:
-            expires = expires.replace(tzinfo=UTC)
+        expires = _ensure_utc_datetime(job.expires_at) if job.expires_at is not None else None
         file_exists = bool(job.file_path and Path(job.file_path).is_file())
         not_expired = expires is None or expires > now
         file_available = job.status == "completed" and file_exists and not_expired
@@ -172,7 +180,7 @@ class JobResponse(BaseModel):
             file_available=file_available,
             cache_hit=job.cache_hit,
             error_message=job.error_message,
-            expires_at=job.expires_at,
+            expires_at=expires,
             created_at=job.created_at,
             updated_at=job.updated_at,
             completed_at=job.completed_at,
@@ -194,8 +202,8 @@ class BatchResponse(BaseModel):
     zip_ready: bool
     zip_download_url: str | None = None
     jobs: list[JobResponse] = Field(default_factory=list)
-    created_at: datetime
-    updated_at: datetime
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
 
     @classmethod
     def from_orm_batch(cls, batch: object, jobs: list[object]) -> BatchResponse:

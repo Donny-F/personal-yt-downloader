@@ -46,13 +46,28 @@ export function formatEta(seconds: number | null | undefined): string {
   return `${secs}s`;
 }
 
+const NAIVE_ISO_DATETIME_RE =
+  /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/;
+
+export function parseIsoTimestampMs(
+  iso: string | null | undefined,
+): number | null {
+  if (!iso) return null;
+  const trimmed = iso.trim();
+  if (!trimmed) return null;
+  const normalized = NAIVE_ISO_DATETIME_RE.test(trimmed)
+    ? `${trimmed.replace(" ", "T")}Z`
+    : trimmed;
+  const ts = Date.parse(normalized);
+  return Number.isNaN(ts) ? null : ts;
+}
+
 export function formatRemainingTtl(
   expiresAt: string | null | undefined,
   nowMs: number,
 ): { label: string; expired: boolean } | null {
-  if (!expiresAt) return null;
-  const target = Date.parse(expiresAt);
-  if (Number.isNaN(target)) return null;
+  const target = parseIsoTimestampMs(expiresAt);
+  if (target == null) return null;
 
   const diffMs = target - nowMs;
   if (diffMs <= 0) {
@@ -86,9 +101,8 @@ export function formatRelativeTime(
   iso: string | null | undefined,
   nowMs: number,
 ): string {
-  if (!iso) return "—";
-  const ts = Date.parse(iso);
-  if (Number.isNaN(ts)) return "—";
+  const ts = parseIsoTimestampMs(iso);
+  if (ts == null) return "—";
 
   const diffSeconds = Math.round((ts - nowMs) / 1000);
   const abs = Math.abs(diffSeconds);
@@ -108,12 +122,12 @@ export function formatRelativeTime(
 
 export function formatExactTimestamp(iso: string | null | undefined): string {
   if (!iso) return "";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
+  const ts = parseIsoTimestampMs(iso);
+  if (ts == null) return iso;
   return new Intl.DateTimeFormat("en-US", {
     dateStyle: "medium",
     timeStyle: "short",
-  }).format(date);
+  }).format(new Date(ts));
 }
 
 export function formatQualityDisplay(
