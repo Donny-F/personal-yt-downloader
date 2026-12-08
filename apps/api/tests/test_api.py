@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import threading
 import zipfile
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -660,3 +661,153 @@ def test_local_ip_extends_cors_origins() -> None:
     assert "http://my-pc.local:3000" in cfg.cors_origin_list
     assert "https://yt.tailnet.ts.net" in cfg.cors_origin_list
     assert "https://yt.tailnet.ts.net:3000" not in cfg.cors_origin_list
+
+
+def _assert_utc_iso_timestamp(raw: Any) -> datetime:
+    assert isinstance(raw, str), f"Expected ISO timestamp string, got {raw!r}"
+    assert raw.endswith(("Z", "+00:00")), (
+        f"Timestamp must include an explicit UTC timezone suffix: {raw!r}"
+    )
+    parsed = datetime.fromisoformat(raw)
+    assert parsed.tzinfo is not None
+    assert parsed.utcoffset() == timedelta(0)
+    return parsed
+
+
+def test_schema_normalizes_naive_and_offset_datetimes_to_utc() -> None:
+    from app.schemas import BatchResponse, JobResponse
+
+    naive_created = datetime(2026, 12, 8, 11, 20, 38)
+    wib_completed = datetime(2026, 12, 8, 18, 20, 45, tzinfo=timezone(timedelta(hours=7)))
+    naive_expires = datetime(2026, 12, 8, 12, 20, 45)
+
+    job_resp = JobResponse(
+        id="jobutc01",
+        video_id="nvcVUq1g1z8",
+        source_url="https://www.youtube.com/watch?v=nvcVUq1g1z8",
+        title="UTC Test",
+        media_type="mp3",
+        requested_quality="320kbps",
+        status="completed",
+        stage="completed",
+        progress=100.0,
+        created_at=naive_created,
+        updated_at=wib_completed,
+        completed_at=wib_completed,
+        expires_at=naive_expires,
+    )
+    dumped = job_resp.model_dump(mode="json")
+    assert _assert_utc_iso_timestamp(dumped["created_at"]) == datetime(
+        2026, 12, 8, 11, 20, 38, tzinfo=UTC
+    )
+    assert _assert_utc_iso_timestamp(dumped["updated_at"]) == datetime(
+        2026, 12, 8, 11, 20, 45, tzinfo=UTC
+    )
+    assert _assert_utc_iso_timestamp(dumped["completed_at"]) == datetime(
+        2026, 12, 8, 11, 20, 45, tzinfo=UTC
+    )
+    assert _assert_utc_iso_timestamp(dumped["expires_at"]) == datetime(
+        2026, 12, 8, 12, 20, 45, tzinfo=UTC
+    )
+
+    batch_resp = BatchResponse(
+        id="batchutc01",
+        source_url="https://www.youtube.com/playlist?list=PLutc",
+        title="UTC Batch",
+        media_type="mp3",
+        requested_quality="320kbps",
+        status="completed",
+        total_items=1,
+        completed_items=1,
+        failed_items=0,
+        progress=100.0,
+        zip_ready=False,
+        jobs=[job_resp],
+        created_at=naive_created,
+        updated_at=wib_completed,
+    )
+    dumped_batch = batch_resp.model_dump(mode="json")
+    assert _assert_utc_iso_timestamp(dumped_batch["created_at"]) == datetime(
+        2026, 12, 8, 11, 20, 38, tzinfo=UTC
+    )
+    assert _assert_utc_iso_timestamp(dumped_batch["updated_at"]) == datetime(
+        2026, 12, 8, 11, 20, 45, tzinfo=UTC
+    )
+
+
+@pytest.mark.asyncio
+async def test_sqlite_endpoints_serialize_utc_timestamps_for_jobs_history_sse_and_batches(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(youtube, "fetch_video_info", lambda _url: _sample_video_info())
+    monkeypatch.setattr(youtube, "fetch_playlist_info", lambda _url: _sample_playlist_info())
+
+    def fake_download_and_convert(**kwargs: Any) -> Path:
+        out: Path = kwargs["output_path"]
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"FAKE-UTC-AUDIO")
+        return out
+
+    monkeypatch.setattr(youtube, "download_and_convert", fake_download_and_convert)
+
+    before = datetime.now(UTC) - timedelta(seconds=5)
+    create_resp = await client.post(
+        "/api/v1/downloads",
+        json={
+            "link": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "option": {"type": "mp3", "quality": "320kbps"},
+        },
+    )
+    assert create_resp.status_code == 200
+    created_job = create_resp.json()
+    _assert_utc_iso_timestamp(created_job["created_at"])
+    _assert_utc_iso_timestamp(created_job["updated_at"])
+
+    done_job = await _wait_for_job_terminal(client, created_job["id"])
+    created_dt = _assert_utc_iso_timestamp(done_job["created_at"])
+    _assert_utc_iso_timestamp(done_job["updated_at"])
+    completed_dt = _assert_utc_iso_timestamp(done_job["completed_at"])
+    expires_dt = _assert_utc_iso_timestamp(done_job["expires_at"])
+    assert created_dt >= before
+    assert expires_dt > completed_dt
+
+    # History endpoint returns UTC timestamps
+    hist_resp = await client.get("/api/v1/history")
+    assert hist_resp.status_code == 200
+    hist_item = next(item for item in hist_resp.json()["items"] if item["id"] == created_job["id"])
+    for field in ("created_at", "updated_at", "completed_at", "expires_at"):
+        _assert_utc_iso_timestamp(hist_item[field])
+
+    # Job SSE endpoint emits UTC timestamps
+    sse_resp = await client.get(f"/api/v1/jobs/{created_job['id']}/events")
+    assert sse_resp.status_code == 200
+    data_line = next(line for line in sse_resp.text.splitlines() if line.startswith("data: "))
+    sse_job = json.loads(data_line.removeprefix("data: "))
+    for field in ("created_at", "updated_at", "completed_at", "expires_at"):
+        _assert_utc_iso_timestamp(sse_job[field])
+
+    # Batch REST + SSE endpoints emit UTC timestamps
+    batch_resp = await client.post(
+        "/api/v1/batches",
+        json={
+            "link": "https://www.youtube.com/playlist?list=PLtest123456",
+            "option": {"type": "mp3", "quality": "128kbps"},
+        },
+    )
+    assert batch_resp.status_code == 200
+    done_batch = await _wait_for_batch_terminal(client, batch_resp.json()["id"])
+    _assert_utc_iso_timestamp(done_batch["created_at"])
+    _assert_utc_iso_timestamp(done_batch["updated_at"])
+    for child in done_batch["jobs"]:
+        for field in ("created_at", "updated_at", "completed_at", "expires_at"):
+            _assert_utc_iso_timestamp(child[field])
+
+    batch_sse = await client.get(f"/api/v1/batches/{done_batch['id']}/events")
+    assert batch_sse.status_code == 200
+    batch_data_line = next(
+        line for line in batch_sse.text.splitlines() if line.startswith("data: ")
+    )
+    sse_batch = json.loads(batch_data_line.removeprefix("data: "))
+    _assert_utc_iso_timestamp(sse_batch["created_at"])
+    _assert_utc_iso_timestamp(sse_batch["updated_at"])

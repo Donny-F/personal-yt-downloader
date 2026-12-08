@@ -353,7 +353,7 @@ export function HistoryPanel({
                     <p className="max-w-sm text-xs whitespace-normal text-muted-foreground">
                       {hasActiveFilters
                         ? "Try adjusting your search query, format, or status filter."
-                        : "Completed, failed, and cached conversions persist here in PostgreSQL with file expiration tracking."}
+                        : "Completed, failed, and cached conversions persist here with file expiration tracking."}
                     </p>
                     {hasActiveFilters ? (
                       <Button
