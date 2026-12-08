@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -37,7 +37,7 @@ def resolve_database_url(raw_url: str, base_dir: Path = REPO_ROOT) -> str:
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=(REPO_ROOT / ".env", API_DIR / ".env"),
+        env_file=(REPO_ROOT / ".env", REPO_ROOT / ".env.local", API_DIR / ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -46,6 +46,8 @@ class Settings(BaseSettings):
     database_url: str = "sqlite+aiosqlite:///./storage/yt_downloader.db"
     api_host: str = "0.0.0.0"
     api_port: int = 8000
+    web_port: int = 3000
+    local_ip: str | None = None
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     cors_origin_regex: str | None = (
         r"^https?://("
@@ -68,6 +70,7 @@ class Settings(BaseSettings):
     ytdlp_cookies_from_browser: str | None = None
 
     @field_validator(
+        "local_ip",
         "ytdlp_cookies_file",
         "ytdlp_cookies_from_browser",
         "cors_origin_regex",
@@ -85,7 +88,23 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        origins = [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        if self.local_ip:
+            for raw_entry in self.local_ip.split(","):
+                entry = raw_entry.strip()
+                if not entry:
+                    continue
+                has_scheme = "://" in entry
+                parsed = urlparse(entry if has_scheme else f"http://{entry}")
+                host = parsed.hostname
+                if not host:
+                    continue
+                if has_scheme:
+                    origins.append(f"{parsed.scheme}://{parsed.netloc}")
+                else:
+                    port = parsed.port if parsed.port is not None else self.web_port
+                    origins.append(f"http://{host}" if port == 80 else f"http://{host}:{port}")
+        return list(dict.fromkeys(origins))
 
     @property
     def storage_root(self) -> Path:
