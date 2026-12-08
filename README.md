@@ -140,10 +140,10 @@ Root `.env` (and optional `.env.local` overrides) are shared by both `apps/api` 
 | `DATABASE_URL` | `sqlite+aiosqlite:///./storage/yt_downloader.db` | Async SQLAlchemy DB URL (SQLite or `postgresql+asyncpg://...`) |
 | `LOCAL_IP` | *(auto-detected)* | Optional LAN IP/hostname added to Next.js `allowedDevOrigins` and FastAPI CORS |
 | `ALLOWED_DEV_ORIGINS` | *(empty)* | Extra comma-separated hostnames/IPs (e.g. Tailscale or `*.local`) for Next.js dev HMR |
-| `API_HOST` / `API_PORT` | `0.0.0.0` / `8000` | FastAPI bind host and port |
-| `WEB_PORT` | `3000` | Frontend port used when expanding `LOCAL_IP` into FastAPI CORS origins |
+| `API_HOST` / `API_PORT` | `0.0.0.0` / `8000` | FastAPI dev server bind host and port |
+| `WEB_PORT` | `3000` | Next.js dev/start port and default localhost/LAN CORS port |
 | `CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Explicit comma-separated CORS origins |
-| `NEXT_PUBLIC_API_URL` | `http://localhost:8000` | Backend API base URL (auto-rewrites `localhost` to LAN host on other devices) |
+| `NEXT_PUBLIC_API_URL` | `http://localhost:<API_PORT>` | Optional backend API URL override (defaults from `API_PORT` and auto-rewrites `localhost` to LAN host on other devices) |
 | `STORAGE_DIR` | `./storage` | Directory for cached media, temp files, ZIPs, and default SQLite DB |
 | `FILE_TTL_HOURS` | `1` | Hours before cached media files expire and are cleaned up |
 | `INFO_CACHE_TTL_MINUTES` | `30` | Minutes to cache `/api/v1/info` metadata lookups |

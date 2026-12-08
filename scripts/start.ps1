@@ -194,6 +194,74 @@ function Get-LocalLanIPv4 {
     return $best.Ip
 }
 
+function Get-EnvFileValue {
+    param(
+        [string]$FilePath,
+        [string]$Key
+    )
+
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+        return $null
+    }
+
+    $found = $null
+    foreach ($rawLine in (Get-Content -LiteralPath $FilePath -ErrorAction SilentlyContinue)) {
+        $trimmed = $rawLine.Trim()
+        if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith("#")) {
+            continue
+        }
+        if ($trimmed.StartsWith("export ")) {
+            $trimmed = $trimmed.Substring(7).Trim()
+        }
+        $eqIdx = $trimmed.IndexOf("=")
+        if ($eqIdx -le 0) {
+            continue
+        }
+        $k = $trimmed.Substring(0, $eqIdx).Trim()
+        if ($k -ne $Key) {
+            continue
+        }
+        $val = $trimmed.Substring($eqIdx + 1).Trim()
+        if (($val.Length -ge 2) -and (
+            ($val.StartsWith('"') -and $val.EndsWith('"')) -or
+            ($val.StartsWith("'") -and $val.EndsWith("'"))
+        )) {
+            $val = $val.Substring(1, $val.Length - 2)
+        } else {
+            $val = ($val -replace '\s+#.*$', '').Trim()
+        }
+        $found = $val
+    }
+
+    return $found
+}
+
+function Get-ConfiguredPort {
+    param(
+        [string]$Key,
+        [int]$DefaultPort
+    )
+
+    $candidates = @(
+        [Environment]::GetEnvironmentVariable($Key),
+        (Get-EnvFileValue -FilePath (Join-Path $RepoRoot ".env.local") -Key $Key),
+        (Get-EnvFileValue -FilePath (Join-Path $RepoRoot ".env") -Key $Key)
+    )
+
+    foreach ($raw in $candidates) {
+        if ([string]::IsNullOrWhiteSpace($raw)) { continue }
+        $trimmed = $raw.Trim()
+        if ($trimmed -match '^\d+$') {
+            $parsed = [int]$trimmed
+            if (($parsed -ge 1) -and ($parsed -le 65535)) {
+                return $parsed
+            }
+        }
+    }
+
+    return $DefaultPort
+}
+
 function Start-BrowserWatcher {
     param([string]$Url)
 
@@ -402,23 +470,25 @@ if ($SetupOnly) {
 Write-Step "[5/5] Launching YT Studio..."
 
 $lanIp = Get-LocalLanIPv4
+$webPort = Get-ConfiguredPort -Key "WEB_PORT" -DefaultPort 3000
+$apiPort = Get-ConfiguredPort -Key "API_PORT" -DefaultPort 8000
 
 Write-Host ""
 Write-Host "==================================================" -ForegroundColor Green
 Write-Host "  YT Studio is starting..." -ForegroundColor Green
 Write-Host "--------------------------------------------------" -ForegroundColor DarkGray
-Write-Host "  On this PC:    http://localhost:3000" -ForegroundColor White
+Write-Host "  On this PC:    http://localhost:${webPort}" -ForegroundColor White
 if (-not [string]::IsNullOrWhiteSpace($lanIp)) {
-    Write-Host "  On your phone: http://${lanIp}:3000  (same Wi-Fi)" -ForegroundColor White
+    Write-Host "  On your phone: http://${lanIp}:${webPort}  (same Wi-Fi)" -ForegroundColor White
 }
-Write-Host "  API Docs:      http://localhost:8000/docs" -ForegroundColor White
+Write-Host "  API Docs:      http://localhost:${apiPort}/docs" -ForegroundColor White
 Write-Host "--------------------------------------------------" -ForegroundColor DarkGray
 Write-Host "  Press Ctrl+C to stop." -ForegroundColor Yellow
 Write-Host "==================================================" -ForegroundColor Green
 Write-Host ""
 
 if (-not $NoBrowser) {
-    Start-BrowserWatcher -Url "http://localhost:3000"
+    Start-BrowserWatcher -Url "http://localhost:${webPort}"
 }
 
 Set-Location -LiteralPath $RepoRoot

@@ -89,6 +89,9 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         origins = [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        port_suffix = "" if self.web_port == 80 else f":{self.web_port}"
+        origins.append(f"http://localhost{port_suffix}")
+        origins.append(f"http://127.0.0.1{port_suffix}")
         if self.local_ip:
             for raw_entry in self.local_ip.split(","):
                 entry = raw_entry.strip()

@@ -146,6 +146,72 @@ detect_lan_ip() {
   return 0
 }
 
+read_env_file_value() {
+  local file="$1"
+  local target_key="$2"
+  [ -f "$file" ] || return 0
+
+  local found=""
+  local raw_line trimmed key val
+  while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+    raw_line="${raw_line%$'\r'}"
+    trimmed="${raw_line#"${raw_line%%[![:space:]]*}"}"
+    [ -n "$trimmed" ] || continue
+    case "$trimmed" in
+      \#*) continue ;;
+    esac
+    case "$trimmed" in
+      export\ *) trimmed="${trimmed#export }" ;;
+    esac
+    case "$trimmed" in
+      *=*) ;;
+      *) continue ;;
+    esac
+    key="${trimmed%%=*}"
+    key="${key#"${key%%[![:space:]]*}"}"
+    key="${key%"${key##*[![:space:]]}"}"
+    [ "$key" = "$target_key" ] || continue
+
+    val="${trimmed#*=}"
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    if [[ "$val" == \"*\" && ${#val} -ge 2 ]]; then
+      val="${val:1:${#val}-2}"
+    elif [[ "$val" == \'*\' && ${#val} -ge 2 ]]; then
+      val="${val:1:${#val}-2}"
+    else
+      val="${val%%[[:space:]]#*}"
+      val="${val%"${val##*[![:space:]]}"}"
+    fi
+    found="$val"
+  done < "$file"
+
+  if [ -n "$found" ]; then
+    printf '%s\n' "$found"
+  fi
+}
+
+get_configured_port() {
+  local key="$1"
+  local default_port="$2"
+  local raw=""
+
+  if [ -n "${!key:-}" ]; then
+    raw="${!key}"
+  else
+    raw="$(read_env_file_value "$REPO_ROOT/.env.local" "$key")"
+    if [ -z "$raw" ]; then
+      raw="$(read_env_file_value "$REPO_ROOT/.env" "$key")"
+    fi
+  fi
+
+  if [[ "$raw" =~ ^[0-9]+$ ]] && [ "$raw" -ge 1 ] && [ "$raw" -le 65535 ]; then
+    printf '%s\n' "$raw"
+  else
+    printf '%s\n' "$default_port"
+  fi
+}
+
 cleanup_watcher() {
   if [ -n "$WATCHER_PID" ] && kill -0 "$WATCHER_PID" 2>/dev/null; then
     kill "$WATCHER_PID" 2>/dev/null || true
@@ -155,6 +221,7 @@ cleanup_watcher() {
 
 start_browser_watcher() {
   local url="$1"
+  local port="$2"
   (
     trap - EXIT
     set +e
@@ -172,7 +239,7 @@ start_browser_watcher() {
           break
         fi
       else
-        if (exec 3<>/dev/tcp/127.0.0.1/3000) 2>/dev/null; then
+        if (exec 3<>/dev/tcp/127.0.0.1/"$port") 2>/dev/null; then
           ready=1
           break
         fi
@@ -314,16 +381,18 @@ echo ""
 echo "[5/5] Launching YT Studio..."
 
 LAN_IP="$(detect_lan_ip)"
+RESOLVED_WEB_PORT="$(get_configured_port WEB_PORT 3000)"
+RESOLVED_API_PORT="$(get_configured_port API_PORT 8000)"
 
 echo ""
 echo "=================================================="
 echo "  YT Studio is starting..."
 echo "--------------------------------------------------"
-echo "  On this PC:    http://localhost:3000"
+echo "  On this PC:    http://localhost:${RESOLVED_WEB_PORT}"
 if [ -n "$LAN_IP" ]; then
-  echo "  On your phone: http://${LAN_IP}:3000  (same Wi-Fi)"
+  echo "  On your phone: http://${LAN_IP}:${RESOLVED_WEB_PORT}  (same Wi-Fi)"
 fi
-echo "  API Docs:      http://localhost:8000/docs"
+echo "  API Docs:      http://localhost:${RESOLVED_API_PORT}/docs"
 echo "--------------------------------------------------"
 echo "  Press Ctrl+C to stop."
 echo "=================================================="
@@ -332,7 +401,7 @@ echo ""
 trap cleanup_watcher EXIT
 
 if [ "$NO_BROWSER" -eq 0 ]; then
-  start_browser_watcher "http://localhost:3000"
+  start_browser_watcher "http://localhost:${RESOLVED_WEB_PORT}" "$RESOLVED_WEB_PORT"
 fi
 
 run_pnpm dev
