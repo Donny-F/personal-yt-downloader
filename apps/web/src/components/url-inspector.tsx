@@ -183,8 +183,9 @@ export function UrlInspector({
                   </div>
                 </TooltipTrigger>
                 <TooltipContent side="top" align="end">
-                  Skip the 30-minute metadata cache and fetch fresh stream
-                  formats from YouTube.
+                  Re-check YouTube for the latest video info, quality options,
+                  or playlist updates instead of reusing saved results (saved
+                  for 30 min).
                 </TooltipContent>
               </Tooltip>
             </div>
