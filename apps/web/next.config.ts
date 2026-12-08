@@ -121,13 +121,22 @@ const allowedDevOrigins = Array.from(
   ]),
 );
 
-const rootPublicApiUrl = readEnv("NEXT_PUBLIC_API_URL");
+function parsePort(raw: string, fallback: string): string {
+  if (!/^\d+$/.test(raw)) return fallback;
+  const num = Number(raw);
+  return num >= 1 && num <= 65535 ? String(num) : fallback;
+}
+
+const configuredApiPort = parsePort(readEnv("API_PORT"), "8000");
+const configuredPublicApiUrl = readEnv("NEXT_PUBLIC_API_URL");
+const effectivePublicApiUrl =
+  configuredPublicApiUrl || `http://localhost:${configuredApiPort}`;
 
 const nextConfig: NextConfig = {
   allowedDevOrigins,
-  ...(rootPublicApiUrl && !process.env.NEXT_PUBLIC_API_URL
-    ? { env: { NEXT_PUBLIC_API_URL: rootPublicApiUrl } }
-    : {}),
+  ...(process.env.NEXT_PUBLIC_API_URL?.trim()
+    ? {}
+    : { env: { NEXT_PUBLIC_API_URL: effectivePublicApiUrl } }),
   transpilePackages: ["@yt-downloader/shared"],
   images: {
     unoptimized: true,

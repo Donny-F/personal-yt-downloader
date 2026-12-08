@@ -663,6 +663,32 @@ def test_local_ip_extends_cors_origins() -> None:
     assert "https://yt.tailnet.ts.net:3000" not in cfg.cors_origin_list
 
 
+def test_custom_web_port_and_api_dev_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app import dev as api_dev
+    from app.config import Settings
+
+    cfg = Settings(_env_file=None, web_port=3001, api_host="127.0.0.1", api_port=8001)
+    assert "http://localhost:3001" in cfg.cors_origin_list
+    assert "http://127.0.0.1:3001" in cfg.cors_origin_list
+
+    captured: dict[str, Any] = {}
+
+    def fake_run(app_str: str, **kwargs: Any) -> None:
+        captured["app"] = app_str
+        captured.update(kwargs)
+
+    monkeypatch.setattr(api_dev, "settings", cfg)
+    monkeypatch.setattr(api_dev.uvicorn, "run", fake_run)
+    api_dev.main()
+
+    assert captured == {
+        "app": "app.main:app",
+        "host": "127.0.0.1",
+        "port": 8001,
+        "reload": True,
+    }
+
+
 def _assert_utc_iso_timestamp(raw: Any) -> datetime:
     assert isinstance(raw, str), f"Expected ISO timestamp string, got {raw!r}"
     assert raw.endswith(("Z", "+00:00")), (
