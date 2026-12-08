@@ -1,6 +1,6 @@
 # YouTube Downloader (Monorepo)
 
-Full-stack YouTube Downloader API and web workspace built with **FastAPI**, **yt-dlp**, **FFmpeg**, **PostgreSQL**, **Next.js (App Router)**, **shadcn/ui**, and **Turborepo**.
+Full-stack YouTube Downloader API and web workspace built with **FastAPI**, **yt-dlp**, **FFmpeg**, **SQLAlchemy (SQLite by default, PostgreSQL-ready)**, **Next.js (App Router)**, **shadcn/ui**, and **Turborepo**.
 
 ## Architecture
 
@@ -11,9 +11,9 @@ yt-downloader/
 │   └── web/                 # Next.js App Router + Tailwind CSS v4 + shadcn/ui
 ├── packages/
 │   └── shared/              # Shared TypeScript API contracts & formatting helpers
-├── docker-compose.yml       # PostgreSQL 17
+├── docker-compose.yml       # Optional PostgreSQL 17 (if opting out of local SQLite)
 ├── turbo.json
-└── AGENTS.md                # UI component & stack conventions
+└── AGENTS.md                # UI component, DB portability & stack conventions
 ```
 
 ## Features
@@ -27,7 +27,7 @@ yt-downloader/
   - **MP4**: Remux-first for native H.264 + AAC streams (`-c:v copy -movflags +faststart`), falling back to `libx264` + `aac` only when the chosen resolution is VP9/AV1/Opus. **Never upscales or resizes video.**
   - Embeds title, channel/artist, and cover thumbnail art (`mutagen` ID3v2 / MP4 atoms) and serves downloads with sanitized human-readable filenames.
 - **Async Jobs, Live SSE Progress & Caching**:
-  - Bounded in-process async worker pool backed by PostgreSQL (`jobs`, `batches`, `media_cache`).
+  - Bounded in-process async worker pool backed by SQLAlchemy (`jobs`, `batches`, `media_cache`) — defaults to zero-setup local SQLite (`./storage/yt_downloader.db` with WAL mode), with zero-code-change PostgreSQL support via `DATABASE_URL`.
   - Live Server-Sent Events (`/api/v1/jobs/{id}/events`, `/api/v1/batches/{id}/events`) plus REST status snapshots.
   - Instant cache reuse for identical `(video_id, type, matched_quality)` while files are within TTL (default `1h`), with bounded disk cache caps (`MAX_CACHE_SIZE_MB=2048`, `MAX_CACHE_FILES=200`) and automatic periodic cleanup.
   - Playlist batches produce individual download links plus an on-demand **Download All as ZIP** endpoint (`/api/v1/batches/{id}/zip`).
@@ -40,7 +40,7 @@ yt-downloader/
 - **Node.js** 20+ & **pnpm**
 - **uv** (Python 3.11+)
 - **FFmpeg** on your `PATH`
-- **Docker** (for PostgreSQL via `docker-compose.yml`)
+- *(Optional)* **Docker** — only needed if you want to run PostgreSQL locally via `pnpm db:up`
 
 ## Quick Start
 
@@ -49,28 +49,38 @@ yt-downloader/
    cp .env.example .env
    ```
 
-2. **Start PostgreSQL**:
-   ```bash
-   pnpm db:up
-   ```
-
-3. **Install dependencies**:
+2. **Install dependencies**:
    ```bash
    pnpm install
    cd apps/api && uv sync
    ```
 
-4. *(Optional)* Run Alembic migrations explicitly (tables are also auto-created on startup):
+3. *(Optional)* Run Alembic migrations explicitly (SQLite tables are also auto-created on startup at `./storage/yt_downloader.db`):
    ```bash
    pnpm --filter @yt-downloader/api db:upgrade
    ```
 
-5. **Start both Next.js (`:3000`) and FastAPI (`:8000`) via Turborepo**:
+4. **Start both Next.js (`:3000`) and FastAPI (`:8000`) via Turborepo**:
    ```bash
    pnpm dev
    ```
    - Web UI: `http://localhost:3000`
    - FastAPI Swagger Docs: `http://localhost:8000/docs`
+
+## Switching to PostgreSQL (Optional / Deployment)
+
+The backend stays dual-compatible with SQLite and PostgreSQL (verified automatically in `apps/api/tests/test_db_portability.py`). To switch to PostgreSQL later:
+
+1. Start a PostgreSQL instance (locally via `pnpm db:up`, or your managed cloud Postgres).
+2. Update `DATABASE_URL` in `.env`:
+   ```env
+   DATABASE_URL=postgresql+asyncpg://ytdl:ytdl_password@localhost:5432/yt_downloader
+   ```
+3. Apply migrations and start the API:
+   ```bash
+   pnpm --filter @yt-downloader/api db:upgrade
+   pnpm dev
+   ```
 
 ## API Endpoints
 
@@ -95,11 +105,11 @@ yt-downloader/
 ## Commands
 
 ```bash
-pnpm dev        # Run web + api natively with Turborepo
+pnpm dev        # Run web + api natively with Turborepo (SQLite default, no Docker needed)
 pnpm build      # Build all workspaces
 pnpm typecheck  # Type-check all workspaces
 pnpm lint       # Lint web (ESLint) + api (Ruff)
-pnpm test       # Run backend pytest suite
-pnpm db:up      # Start PostgreSQL container
-pnpm db:down    # Stop PostgreSQL container
+pnpm test       # Run backend pytest suite (includes SQLite + Postgres portability checks)
+pnpm db:up      # Optional: start local PostgreSQL container
+pnpm db:down    # Optional: stop local PostgreSQL container
 ```

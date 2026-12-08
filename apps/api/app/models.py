@@ -21,6 +21,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
 
+# Keep models dual-compatible across SQLite (local default) and PostgreSQL (deployment).
 JSONType = JSONB().with_variant(JSON(), "sqlite")
 
 
