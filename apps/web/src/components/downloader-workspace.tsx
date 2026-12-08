@@ -18,8 +18,8 @@ import {
   deleteHistoryItem,
   fetchMediaInfo,
   getBatch,
-  getBatches,
   getHistory,
+  getJob,
   isTerminalBatchStatus,
   isTerminalJobStatus,
   retryJob,
@@ -27,6 +27,24 @@ import {
   subscribeJobEvents,
   type HealthResponse,
 } from "@/lib/api";
+import {
+  PERSONAL_QUEUE_STORAGE_KEY,
+  addTrackedBatch,
+  addTrackedJob,
+  createEmptyPersonalQueue,
+  getAutoDismissInfo,
+  loadPersonalQueue,
+  markBatchDownloaded,
+  markBatchTrackDownloaded,
+  markJobDownloaded,
+  pruneDownloadedOnReload,
+  removeTrackedBatch,
+  removeTrackedItems,
+  removeTrackedJob,
+  resetBatchTrackDownload,
+  savePersonalQueue,
+  type PersonalQueueState,
+} from "@/lib/personal-queue";
 import { DownloadQueue } from "@/components/download-queue";
 import { Header, type HealthState } from "@/components/header";
 import { HistoryPanel } from "@/components/history-panel";
@@ -82,13 +100,57 @@ export function DownloaderWorkspace() {
   const [mediaInfo, setMediaInfo] = React.useState<InfoResponse | null>(null);
   const [isSubmittingJob, setIsSubmittingJob] = React.useState(false);
 
-  // Live queue state
+  // Personal browser-scoped live queue state
+  const [personalQueue, setPersonalQueue] = React.useState<PersonalQueueState>(
+    () => createEmptyPersonalQueue(),
+  );
   const [queueJobs, setQueueJobs] = React.useState<JobResponse[]>([]);
   const [batches, setBatches] = React.useState<BatchResponse[]>([]);
   const [isQueueLoading, setIsQueueLoading] = React.useState(true);
   const [busyJobIds, setBusyJobIds] = React.useState<Set<string>>(
     () => new Set(),
   );
+
+  const updatePersonalQueue = React.useCallback(
+    (updater: (prev: PersonalQueueState) => PersonalQueueState) => {
+      setPersonalQueue((prev) => {
+        const next = updater(prev);
+        if (next !== prev) {
+          savePersonalQueue(next);
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  const downloadedJobAt = React.useMemo(() => {
+    const map = new Map<string, number>();
+    for (const entry of personalQueue.jobs) {
+      if (entry.downloadedAt !== null) {
+        map.set(entry.id, entry.downloadedAt);
+      }
+    }
+    return map;
+  }, [personalQueue.jobs]);
+
+  const downloadedBatchAt = React.useMemo(() => {
+    const map = new Map<string, number>();
+    for (const entry of personalQueue.batches) {
+      if (entry.downloadedAt !== null) {
+        map.set(entry.id, entry.downloadedAt);
+      }
+    }
+    return map;
+  }, [personalQueue.batches]);
+
+  const batchDownloadedTrackIds = React.useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    for (const entry of personalQueue.batches) {
+      map.set(entry.id, new Set(entry.downloadedJobIds));
+    }
+    return map;
+  }, [personalQueue.batches]);
 
   // Persistent PostgreSQL history state
   const [historyItems, setHistoryItems] = React.useState<JobResponse[]>([]);
@@ -239,6 +301,14 @@ export function DownloaderWorkspace() {
     }
   }, []);
 
+  const closeBatchStream = React.useCallback((batchId: string) => {
+    const unsub = batchStreamsRef.current.get(batchId);
+    if (unsub) {
+      unsub();
+      batchStreamsRef.current.delete(batchId);
+    }
+  }, []);
+
   const ensureJobSubscription = React.useCallback(
     (jobId: string) => {
       if (jobStreamsRef.current.has(jobId)) return;
@@ -338,51 +408,100 @@ export function DownloaderWorkspace() {
     [announce, triggerHistoryRefresh],
   );
 
-  // Hydrate active jobs and recent batches on mount
+  // Hydrate ONLY this browser's personal queue from localStorage on mount.
+  // Any item previously clicked to Download is pruned immediately on reload.
   React.useEffect(() => {
     let active = true;
 
-    const hydrateQueue = async () => {
+    const hydratePersonalQueue = async () => {
+      const pruned = pruneDownloadedOnReload(loadPersonalQueue());
+      savePersonalQueue(pruned);
+      setPersonalQueue(pruned);
+
+      if (pruned.jobs.length === 0 && pruned.batches.length === 0) {
+        setQueueJobs([]);
+        setBatches([]);
+        setIsQueueLoading(false);
+        return;
+      }
+
       try {
-        const [batchesRes, historyRes] = await Promise.allSettled([
-          getBatches(),
-          getHistory({ limit: 25, offset: 0 }),
+        const [jobResults, batchResults] = await Promise.all([
+          Promise.allSettled(pruned.jobs.map((entry) => getJob(entry.id))),
+          Promise.allSettled(pruned.batches.map((entry) => getBatch(entry.id))),
         ]);
         if (!active) return;
 
-        if (batchesRes.status === "fulfilled") {
-          const sortedBatches = [...batchesRes.value]
-            .sort(
-              (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at),
-            )
-            .slice(0, MAX_RECENT_BATCHES);
+        const staleJobIds = new Set<string>();
+        const staleBatchIds = new Set<string>();
+        const hydratedJobs: JobResponse[] = [];
+        const hydratedBatches: BatchResponse[] = [];
 
-          setBatches(sortedBatches);
-          sortedBatches.forEach((batch) => {
-            const allTerminal =
-              batch.jobs.length > 0 &&
-              batch.jobs.every((j) => isTerminalJobStatus(j.status));
-            if (isTerminalBatchStatus(batch.status) && allTerminal) {
-              announcedTerminalRef.current.add(`batch:${batch.id}`);
-            } else {
-              ensureBatchSubscription(batch.id);
+        jobResults.forEach((result, index) => {
+          const trackedId = pruned.jobs[index].id;
+          if (result.status === "rejected") {
+            if (
+              result.reason instanceof ApiError &&
+              result.reason.status === 404
+            ) {
+              staleJobIds.add(trackedId);
             }
-          });
-        }
-
-        if (historyRes.status === "fulfilled") {
-          const activeStandalone = historyRes.value.items.filter(
-            (job) => !job.batch_id && !isTerminalJobStatus(job.status),
-          );
-          historyRes.value.items.forEach((job) => {
-            if (isTerminalJobStatus(job.status)) {
-              announcedTerminalRef.current.add(job.id);
-            }
-          });
-          if (activeStandalone.length > 0) {
-            setQueueJobs(activeStandalone);
-            activeStandalone.forEach((job) => ensureJobSubscription(job.id));
+            return;
           }
+          const job = result.value;
+          // Drop completed jobs whose 1-hour cached file already expired (still in History)
+          if (job.status === "completed" && !job.file_available) {
+            staleJobIds.add(job.id);
+            return;
+          }
+          hydratedJobs.push(job);
+          if (isTerminalJobStatus(job.status)) {
+            announcedTerminalRef.current.add(job.id);
+          } else {
+            ensureJobSubscription(job.id);
+          }
+        });
+
+        batchResults.forEach((result, index) => {
+          const trackedId = pruned.batches[index].id;
+          if (result.status === "rejected") {
+            if (
+              result.reason instanceof ApiError &&
+              result.reason.status === 404
+            ) {
+              staleBatchIds.add(trackedId);
+            }
+            return;
+          }
+          const batch = result.value;
+          const allTerminal =
+            batch.jobs.length > 0 &&
+            batch.jobs.every((j) => isTerminalJobStatus(j.status));
+          const hasAvailableFile = batch.jobs.some((j) => j.file_available);
+          if (
+            isTerminalBatchStatus(batch.status) &&
+            allTerminal &&
+            batch.completed_items > 0 &&
+            !hasAvailableFile
+          ) {
+            staleBatchIds.add(batch.id);
+            return;
+          }
+          hydratedBatches.push(batch);
+          if (isTerminalBatchStatus(batch.status) && allTerminal) {
+            announcedTerminalRef.current.add(`batch:${batch.id}`);
+          } else {
+            ensureBatchSubscription(batch.id);
+          }
+        });
+
+        setQueueJobs(hydratedJobs.slice(0, MAX_RECENT_QUEUE_JOBS));
+        setBatches(hydratedBatches.slice(0, MAX_RECENT_BATCHES));
+
+        if (staleJobIds.size > 0 || staleBatchIds.size > 0) {
+          updatePersonalQueue((prev) =>
+            removeTrackedItems(prev, staleJobIds, staleBatchIds),
+          );
         }
       } finally {
         if (active) {
@@ -391,7 +510,7 @@ export function DownloaderWorkspace() {
       }
     };
 
-    void hydrateQueue();
+    void hydratePersonalQueue();
 
     const jobStreams = jobStreamsRef.current;
     const batchStreams = batchStreamsRef.current;
@@ -404,7 +523,56 @@ export function DownloaderWorkspace() {
       batchStreams.forEach((unsub) => unsub());
       batchStreams.clear();
     };
-  }, [ensureBatchSubscription, ensureJobSubscription]);
+  }, [ensureBatchSubscription, ensureJobSubscription, updatePersonalQueue]);
+
+  // Auto-dismiss downloaded items after 2 minutes while staying on the page
+  React.useEffect(() => {
+    const dismissExpired = () => {
+      const { expiredJobIds, expiredBatchIds } =
+        getAutoDismissInfo(personalQueue);
+      if (expiredJobIds.size === 0 && expiredBatchIds.size === 0) {
+        return;
+      }
+      expiredJobIds.forEach((id) => closeJobStream(id));
+      expiredBatchIds.forEach((id) => closeBatchStream(id));
+      setQueueJobs((prev) => prev.filter((item) => !expiredJobIds.has(item.id)));
+      setBatches((prev) => prev.filter((item) => !expiredBatchIds.has(item.id)));
+      updatePersonalQueue((prev) =>
+        removeTrackedItems(prev, expiredJobIds, expiredBatchIds),
+      );
+    };
+
+    const { expiredJobIds, expiredBatchIds, nextWakeMs } =
+      getAutoDismissInfo(personalQueue);
+
+    if (expiredJobIds.size > 0 || expiredBatchIds.size > 0) {
+      dismissExpired();
+      return;
+    }
+
+    if (nextWakeMs === null) return;
+
+    const timer = window.setTimeout(
+      dismissExpired,
+      Math.max(250, nextWakeMs + 50),
+    );
+    return () => window.clearTimeout(timer);
+  }, [closeBatchStream, closeJobStream, personalQueue, updatePersonalQueue]);
+
+  // Keep personal queue state synced across browser tabs on the same device
+  React.useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== PERSONAL_QUEUE_STORAGE_KEY) return;
+      const latest = loadPersonalQueue();
+      setPersonalQueue(latest);
+      const trackedJobIds = new Set(latest.jobs.map((e) => e.id));
+      const trackedBatchIds = new Set(latest.batches.map((e) => e.id));
+      setQueueJobs((prev) => prev.filter((item) => trackedJobIds.has(item.id)));
+      setBatches((prev) => prev.filter((item) => trackedBatchIds.has(item.id)));
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   // Inspect YouTube video or playlist
   const handleInspect = React.useCallback(
@@ -480,6 +648,7 @@ export function DownloaderWorkspace() {
           link: mediaInfo.url,
           option,
         });
+        updatePersonalQueue((prev) => addTrackedJob(prev, job.id));
         setQueueJobs((prev) => upsertJobList(prev, job));
 
         if (job.cache_hit && job.status === "completed") {
@@ -509,7 +678,13 @@ export function DownloaderWorkspace() {
         setIsSubmittingJob(false);
       }
     },
-    [announce, ensureJobSubscription, mediaInfo, triggerHistoryRefresh],
+    [
+      announce,
+      ensureJobSubscription,
+      mediaInfo,
+      triggerHistoryRefresh,
+      updatePersonalQueue,
+    ],
   );
 
   // Start playlist batch conversion
@@ -523,6 +698,7 @@ export function DownloaderWorkspace() {
           video_ids: videoIds,
           option,
         });
+        updatePersonalQueue((prev) => addTrackedBatch(prev, batch.id));
         setBatches((prev) => upsertBatchList(prev, batch));
 
         const allTerminal =
@@ -551,7 +727,13 @@ export function DownloaderWorkspace() {
         setIsSubmittingJob(false);
       }
     },
-    [announce, ensureBatchSubscription, mediaInfo, triggerHistoryRefresh],
+    [
+      announce,
+      ensureBatchSubscription,
+      mediaInfo,
+      triggerHistoryRefresh,
+      updatePersonalQueue,
+    ],
   );
 
   // Cancel active job
@@ -600,15 +782,20 @@ export function DownloaderWorkspace() {
           announcedTerminalRef.current.delete(`batch:${retried.batch_id}`);
           try {
             const refreshedBatch = await getBatch(retried.batch_id);
+            updatePersonalQueue((prev) =>
+              resetBatchTrackDownload(prev, refreshedBatch.id, retried.id),
+            );
             setBatches((prev) => upsertBatchList(prev, refreshedBatch));
             ensureBatchSubscription(refreshedBatch.id);
           } catch {
+            updatePersonalQueue((prev) => addTrackedJob(prev, retried.id));
             setQueueJobs((prev) => upsertJobList(prev, retried));
             if (!isTerminalJobStatus(retried.status)) {
               ensureJobSubscription(retried.id);
             }
           }
         } else {
+          updatePersonalQueue((prev) => addTrackedJob(prev, retried.id));
           setQueueJobs((prev) => upsertJobList(prev, retried));
           if (!isTerminalJobStatus(retried.status)) {
             ensureJobSubscription(retried.id);
@@ -632,8 +819,96 @@ export function DownloaderWorkspace() {
       ensureJobSubscription,
       setJobBusy,
       triggerHistoryRefresh,
+      updatePersonalQueue,
     ],
   );
+
+  // Track user download clicks & manual dismiss / clear on personal queue
+  const handleMarkJobDownloaded = React.useCallback(
+    (jobId: string, batchId?: string | null) => {
+      if (batchId) {
+        const targetBatch = batches.find((b) => b.id === batchId);
+        const availableTrackIds = targetBatch
+          ? targetBatch.jobs.filter((j) => j.file_available).map((j) => j.id)
+          : [];
+        const batchIsTerminal = targetBatch
+          ? isTerminalBatchStatus(targetBatch.status) &&
+            targetBatch.jobs.every((j) => isTerminalJobStatus(j.status))
+          : false;
+        updatePersonalQueue((prev) =>
+          markBatchTrackDownloaded(
+            prev,
+            batchId,
+            jobId,
+            availableTrackIds,
+            batchIsTerminal,
+          ),
+        );
+      } else {
+        updatePersonalQueue((prev) => markJobDownloaded(prev, jobId));
+      }
+    },
+    [batches, updatePersonalQueue],
+  );
+
+  const handleMarkBatchDownloaded = React.useCallback(
+    (batchId: string) => {
+      updatePersonalQueue((prev) => markBatchDownloaded(prev, batchId));
+    },
+    [updatePersonalQueue],
+  );
+
+  const handleDismissJob = React.useCallback(
+    (jobId: string) => {
+      closeJobStream(jobId);
+      setQueueJobs((prev) => prev.filter((item) => item.id !== jobId));
+      updatePersonalQueue((prev) => removeTrackedJob(prev, jobId));
+    },
+    [closeJobStream, updatePersonalQueue],
+  );
+
+  const handleDismissBatch = React.useCallback(
+    (batchId: string) => {
+      closeBatchStream(batchId);
+      setBatches((prev) => prev.filter((item) => item.id !== batchId));
+      updatePersonalQueue((prev) => removeTrackedBatch(prev, batchId));
+    },
+    [closeBatchStream, updatePersonalQueue],
+  );
+
+  const handleClearFinishedQueue = React.useCallback(() => {
+    const finishedJobIds = new Set(
+      queueJobs
+        .filter((j) => isTerminalJobStatus(j.status))
+        .map((j) => j.id),
+    );
+    const finishedBatchIds = new Set(
+      batches
+        .filter(
+          (b) =>
+            isTerminalBatchStatus(b.status) &&
+            b.jobs.every((j) => isTerminalJobStatus(j.status)),
+        )
+        .map((b) => b.id),
+    );
+    if (finishedJobIds.size === 0 && finishedBatchIds.size === 0) return;
+
+    finishedJobIds.forEach((id) => closeJobStream(id));
+    finishedBatchIds.forEach((id) => closeBatchStream(id));
+    setQueueJobs((prev) => prev.filter((item) => !finishedJobIds.has(item.id)));
+    setBatches((prev) => prev.filter((item) => !finishedBatchIds.has(item.id)));
+    updatePersonalQueue((prev) =>
+      removeTrackedItems(prev, finishedJobIds, finishedBatchIds),
+    );
+    announce("Cleared finished items from your queue");
+  }, [
+    announce,
+    batches,
+    closeBatchStream,
+    closeJobStream,
+    queueJobs,
+    updatePersonalQueue,
+  ]);
 
   // Delete job from persistent history
   const handleDeleteHistoryJob = React.useCallback(
@@ -642,7 +917,18 @@ export function DownloaderWorkspace() {
       try {
         await deleteHistoryItem(jobId);
         closeJobStream(jobId);
+        updatePersonalQueue((prev) => removeTrackedJob(prev, jobId));
         setQueueJobs((prev) => prev.filter((item) => item.id !== jobId));
+        setBatches((prev) =>
+          prev.map((batch) =>
+            batch.jobs.some((j) => j.id === jobId)
+              ? {
+                  ...batch,
+                  jobs: batch.jobs.filter((j) => j.id !== jobId),
+                }
+              : batch,
+          ),
+        );
         setHistoryItems((prev) => prev.filter((item) => item.id !== jobId));
         setHistoryTotal((prev) => Math.max(0, prev - 1));
         toast.success("Removed from download history");
@@ -656,7 +942,13 @@ export function DownloaderWorkspace() {
         setJobBusy(jobId, false);
       }
     },
-    [announce, closeJobStream, setJobBusy, triggerHistoryRefresh],
+    [
+      announce,
+      closeJobStream,
+      setJobBusy,
+      triggerHistoryRefresh,
+      updatePersonalQueue,
+    ],
   );
 
   const handleMediaTypeFilterChange = React.useCallback((value: string) => {
@@ -726,9 +1018,17 @@ export function DownloaderWorkspace() {
           jobs={queueJobs}
           batches={batches}
           busyJobIds={busyJobIds}
+          downloadedJobAt={downloadedJobAt}
+          downloadedBatchAt={downloadedBatchAt}
+          batchDownloadedTrackIds={batchDownloadedTrackIds}
           isInitialLoading={isQueueLoading}
           onCancelJob={(id) => void handleCancelJob(id)}
           onRetryJob={(id) => void handleRetryJob(id)}
+          onMarkJobDownloaded={handleMarkJobDownloaded}
+          onMarkBatchDownloaded={handleMarkBatchDownloaded}
+          onDismissJob={handleDismissJob}
+          onDismissBatch={handleDismissBatch}
+          onClearFinished={handleClearFinishedQueue}
         />
 
         <HistoryPanel
