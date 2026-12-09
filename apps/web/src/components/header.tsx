@@ -11,6 +11,7 @@ import {
   Sun,
 } from "lucide-react";
 import { API_BASE, getApiBase, type HealthResponse } from "@/lib/api";
+import { parseIsoTimestampMs } from "@/lib/format";
 import { useIsClient } from "@/lib/hooks";
 import { BrandLogo } from "@/components/brand-logo";
 import { Badge } from "@/components/ui/badge";
@@ -33,6 +34,24 @@ import {
 
 export type HealthState = "checking" | "online" | "degraded" | "offline";
 
+function formatCleanupSchedule(
+  nextCleanupAt: string | null | undefined,
+  intervalSeconds: number | null | undefined,
+): string | null {
+  const targetMs = parseIsoTimestampMs(nextCleanupAt);
+  if (targetMs == null) return null;
+  const timeLabel = new Intl.DateTimeFormat(undefined, {
+    timeStyle: "medium",
+  }).format(new Date(targetMs));
+  if (!intervalSeconds || intervalSeconds <= 0) {
+    return timeLabel;
+  }
+  const mins = Math.round(intervalSeconds / 60);
+  const intervalLabel =
+    mins >= 60 && mins % 60 === 0 ? `every ${mins / 60}h` : `every ${Math.max(1, mins)}m`;
+  return `${timeLabel} (${intervalLabel})`;
+}
+
 interface HeaderProps {
   health: HealthResponse | null;
   healthState: HealthState;
@@ -51,6 +70,12 @@ export function Header({
   const apiBase = isClient ? getApiBase() : API_BASE;
 
   const activeTheme = isClient ? (theme ?? "system") : "system";
+  const cleanupSchedule = isClient
+    ? formatCleanupSchedule(
+        health?.next_cleanup_at,
+        health?.cleanup_interval_seconds,
+      )
+    : null;
   const resolvedSystemLabel =
     isClient && systemTheme
       ? `System (${systemTheme === "dark" ? "Dark" : "Light"})`
@@ -158,6 +183,9 @@ export function Header({
                       <div>FFmpeg: {health.ffmpeg ? "available" : "missing"}</div>
                       {health.yt_dlp_version ? (
                         <div>yt-dlp: {health.yt_dlp_version}</div>
+                      ) : null}
+                      {cleanupSchedule ? (
+                        <div>Next cleanup: {cleanupSchedule}</div>
                       ) : null}
                     </>
                   ) : null}
