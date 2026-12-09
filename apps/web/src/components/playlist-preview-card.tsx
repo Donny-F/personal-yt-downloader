@@ -196,10 +196,18 @@ export function PlaylistPreviewCard({
                 Playlist
               </Badge>
               {playlist.cached ? (
-                <Badge variant="secondary" className="gap-1">
-                  <Database aria-hidden="true" className="size-3" />
-                  Cached
-                </Badge>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Badge variant="secondary" className="gap-1">
+                      <Database aria-hidden="true" className="size-3" />
+                      Saved info
+                    </Badge>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">
+                    Using saved playlist info (kept for 30 min). Turn on Bypass
+                    cache to re-check YouTube for the latest updates.
+                  </TooltipContent>
+                </Tooltip>
               ) : null}
               {liveCount > 0 ? (
                 <Badge variant="destructive" className="gap-1 tabular-nums">

@@ -96,7 +96,7 @@ export function UrlInspector({
   const handlePaste = async () => {
     if (typeof navigator === "undefined" || !navigator.clipboard?.readText) {
       toast.error(
-        "Clipboard paste is unavailable in this browser context. Press Ctrl+V inside the URL field.",
+        "Clipboard access isn't available here. Paste the link directly into the URL field.",
       );
       inputRef.current?.focus();
       return;
@@ -122,7 +122,7 @@ export function UrlInspector({
       }
     } catch {
       toast.error(
-        "Clipboard permission denied. Paste directly into the URL field with Ctrl+V.",
+        "Clipboard permission denied. Paste the link directly into the URL field.",
       );
       inputRef.current?.focus();
     }
