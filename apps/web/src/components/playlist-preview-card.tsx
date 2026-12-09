@@ -25,6 +25,7 @@ import {
   type Mp3Quality,
   type PlaylistInfoResponse,
 } from "@yt-downloader/shared";
+import { InfoTooltip } from "@/components/info-tooltip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter, CardHeader } from "@/components/ui/card";
@@ -196,18 +197,24 @@ export function PlaylistPreviewCard({
                 Playlist
               </Badge>
               {playlist.cached ? (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Badge variant="secondary" className="gap-1">
+                <InfoTooltip
+                  side="bottom"
+                  content="Using saved playlist info (kept for 30 min). Turn on Bypass cache to re-check YouTube for the latest updates."
+                >
+                  <button
+                    type="button"
+                    aria-label="Saved playlist info details"
+                    className="inline-flex cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <Badge
+                      variant="secondary"
+                      className="gap-1 transition-colors hover:bg-secondary/80"
+                    >
                       <Database aria-hidden="true" className="size-3" />
                       Saved info
                     </Badge>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom">
-                    Using saved playlist info (kept for 30 min). Turn on Bypass
-                    cache to re-check YouTube for the latest updates.
-                  </TooltipContent>
-                </Tooltip>
+                  </button>
+                </InfoTooltip>
               ) : null}
               {liveCount > 0 ? (
                 <Badge variant="destructive" className="gap-1 tabular-nums">
