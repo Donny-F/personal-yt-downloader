@@ -1,199 +1,250 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-stacked-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo-stacked-light.svg">
-    <img alt="Personal YT Downloader" src="docs/assets/logo-stacked-light.svg" width="240">
-  </picture>
-</p>
+<!-- prettier-ignore -->
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-stacked-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo-stacked-light.svg" />
+  <img alt="Personal YT Downloader" src="docs/assets/logo-stacked-light.svg" width="240" />
+</picture>
 
 # Personal YouTube Downloader
 
-Full-stack YouTube Downloader API and web workspace (**Personal YT Downloader**) built with **FastAPI**, **yt-dlp**, **FFmpeg (bundled fallback included)**, **SQLAlchemy (SQLite by default, PostgreSQL-ready)**, **Next.js (App Router)**, **shadcn/ui**, and **Turborepo**.
+[![Next.js](https://img.shields.io/badge/Next.js-16-000000?style=flat-square&logo=next.js&logoColor=white)](https://nextjs.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![Python](https://img.shields.io/badge/Python-%3E%3D3.11-3776ab?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20-3c873a?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Database](https://img.shields.io/badge/DB-SQLite%20%7C%20PostgreSQL-336791?style=flat-square&logo=postgresql&logoColor=white)](https://www.sqlalchemy.org/)
 
-## Quick Start (One-Click — Recommended)
+Self-hosted full-stack YouTube MP3 & MP4 downloader with playlist batching, live SSE progress, and one-click local setup.
 
-No `pnpm`, `uv`, Python, Docker, or FFmpeg pre-installation required.
+[Features](#features) • [Getting Started](#getting-started) • [LAN & Phone Access](#lan--phone-access) • [Architecture](#architecture) • [Configuration](#configuration) • [API Reference](#api-reference) • [Troubleshooting](#troubleshooting)
 
-### Windows
-1. Clone this repository (or click **Code → Download ZIP** and extract it).
+</div>
+
+**Personal YouTube Downloader** is a local-first web workspace and REST API powered by **FastAPI**, **yt-dlp**, **FFmpeg**, **Next.js (App Router)**, and **shadcn/ui** in a **Turborepo** monorepo. Paste a YouTube video or playlist URL to inspect native formats, convert audio or video with embedded metadata, monitor progress in real time, and download individual files or zipped playlists from your PC or phone.
+
+> [!NOTE]
+> **Zero-friction defaults:** The backend runs on local SQLite (`./storage/yt_downloader.db`) out of the box—no Docker required—and bundles an automatic FFmpeg fallback (`imageio-ffmpeg`) if system `ffmpeg` is not installed. Swapping to PostgreSQL later requires only changing `DATABASE_URL`.
+
+## Features
+
+- **Video & Playlist Inspection** — Supports `youtube.com/watch`, `youtu.be`, Shorts, `music.youtube.com`, and playlists. Single videos expose 4 MP3 tiers (`96 / 128 / 256 / 320 kbps`) and only the exact native MP4 resolutions available (flagged as remux vs. transcode). Playlists load rapidly via `extract_flat` for selective batch conversion, while active/upcoming livestreams are rejected cleanly.
+- **Smart FFmpeg Pipeline** — Uses system `ffmpeg` when available and falls back automatically to bundled `imageio-ffmpeg`. MP3 encodes via `libmp3lame` (mapping out-of-tier bitrates to the closest valid tier). MP4 remuxes native H.264 + AAC streams (`-c:v copy -movflags +faststart`) and transcodes (`libx264` + `aac`) only for VP9/AV1/Opus sources, without ever upscaling. Embeds title, artist/channel, and cover art via `mutagen`.
+- **Async Worker Pool & Live SSE Progress** — Processes conversions through a bounded async worker pool (`MAX_CONCURRENT_JOBS=3`) streaming real-time progress over Server-Sent Events (`/events`) with REST status snapshots, cancellation, and retries. Playlist batches support per-track downloads and on-demand `.zip` archives.
+- **Bounded Disk Cache & Cleanup** — Serves instant cache hits for identical `(video_id, type, matched_quality)` requests within TTL (default `1h`), enforced by configurable disk size/file caps and a periodic cleanup worker.
+- **Personal Queue & Shared History** — Each browser/device keeps its own live queue in `localStorage` (synced across tabs) with automatic dismissal after download, paired with a server-backed, paginated, searchable download history where expired files can be re-queued in one click.
+- **Modern UI & LAN Ready** — Built exclusively with `shadcn/ui` components, Light/Dark/System theme switching, live API + FFmpeg health indicators, and automatic LAN API routing for phones on the same Wi-Fi.
+
+## Getting Started
+
+### One-Click Launch (Recommended)
+
+No pre-installed `pnpm`, `uv`, Python, Docker, or FFmpeg required.
+
+#### Windows
+
+1. Clone this repository (or download and extract the ZIP).
 2. Double-click **`start.bat`**.
 
-On first run, `start.bat` (via `scripts/start.ps1`) automatically:
-- Checks **Node.js** (installs LTS via `winget` if missing) and sets up **`pnpm`** (falls back to `npx pnpm` if needed).
-- Installs standalone **`uv`**, which automatically downloads **Python 3.11+** and syncs backend dependencies (including **`yt-dlp`** and **bundled FFmpeg** via `imageio-ffmpeg`).
-- Creates `.env` from `.env.example` if missing.
-- Starts both the web UI and FastAPI backend, prints your PC + phone LAN URLs, and opens **`http://localhost:3000`** in your browser.
+On first run, `start.bat` (via [`scripts/start.ps1`](scripts/start.ps1)) verifies or installs Node.js LTS (via `winget`), sets up `pnpm` (falling back to `npx pnpm`), installs standalone `uv` (which provisions Python 3.11+ and syncs backend dependencies including `yt-dlp` and bundled FFmpeg), creates `.env` from `.env.example`, starts both servers, prints your PC and LAN URLs, and opens `http://localhost:3000`.
 
-Optional flags:
 ```bat
 start.bat -SetupOnly   :: Install tools & dependencies without starting servers
 start.bat -NoBrowser   :: Start servers without auto-opening a browser tab
 start.bat -NoPause     :: Exit immediately on error without waiting for a keypress
 ```
 
-### macOS / Linux
-1. Ensure **Node.js 20+** is installed (`brew install node` on macOS, or from [nodejs.org](https://nodejs.org/)).
-2. Run:
-   ```bash
-   ./start.sh
-   ```
-   *(Optional flags: `--setup-only`, `--no-browser`, `--help`)*
+#### macOS / Linux
 
----
+1. Ensure **Node.js 20+** is installed (`brew install node` on macOS, or download from [nodejs.org](https://nodejs.org/)).
+2. Run the launcher:
+
+```bash
+./start.sh
+```
+
+Optional flags: `--setup-only`, `--no-browser`, `--help`.
+
+### Manual Setup (Developers)
+
+If you already have **Node.js 20+**, **pnpm**, and **uv** installed:
+
+1. **Create your environment file:**
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   *(Windows PowerShell: `Copy-Item .env.example .env`)*
+
+2. **Install workspace and Python dependencies:**
+
+   ```bash
+   pnpm install
+   cd apps/api && uv sync
+   ```
+
+3. *(Optional)* **Apply Alembic migrations explicitly** (SQLite tables are also created automatically on startup):
+
+   ```bash
+   pnpm --filter @yt-downloader/api db:upgrade
+   ```
+
+4. **Start both Next.js (`:3000`) and FastAPI (`:8000`):**
+
+   ```bash
+   pnpm dev
+   ```
+
+   - **Web Workspace:** `http://localhost:3000`
+   - **Swagger / OpenAPI Docs:** `http://localhost:8000/docs`
+
+### Common Commands
+
+| Command | Description |
+| --- | --- |
+| `pnpm dev` | Run web (`:3000`) and API (`:8000`) concurrently via Turborepo |
+| `pnpm build` | Build all workspace packages and apps |
+| `pnpm typecheck` | Type-check TypeScript workspaces and compile-check Python modules |
+| `pnpm lint` | Lint web (`eslint`) and API (`ruff`) |
+| `pnpm test` | Run backend `pytest` suite (including SQLite + PostgreSQL portability tests) |
+| `pnpm --filter @yt-downloader/api db:upgrade` | Apply Alembic migrations to `DATABASE_URL` |
+| `pnpm db:up` / `pnpm db:down` / `pnpm db:logs` | Manage the optional local PostgreSQL 17 Docker container |
+
+## LAN & Phone Access
+
+Both Next.js (`0.0.0.0:3000`) and FastAPI (`0.0.0.0:8000`) bind to all network interfaces by default:
+
+1. Start the app (`start.bat` or `./start.sh` prints your LAN URL automatically).
+2. Open `http://<your-pc-ip>:3000` on your phone or another device on the same Wi-Fi/LAN.
+3. The web app automatically routes API requests to `http://<your-pc-ip>:8000` while keeping `localhost` working on the host PC.
+
+> [!TIP]
+> Local non-internal IPv4 addresses are auto-detected by Next.js `allowedDevOrigins`, and private RFC 1918 LAN IPs (`192.168.x.x`, `10.x.x.x`, `172.16–31.x.x`) are allowed automatically by FastAPI CORS. Set `LOCAL_IP` or `ALLOWED_DEV_ORIGINS` in `.env` if you use Tailscale, custom hostnames, or `.local` addresses. On Windows, ensure your Wi-Fi/Ethernet profile is set to **Private** and Windows Firewall permits Node.js (`:3000`) and Python (`:8000`).
 
 ## Architecture
 
 ```text
 personal-yt-downloader/
 ├── apps/
-│   ├── api/                 # FastAPI + uv + SQLAlchemy (async) + Alembic + yt-dlp + bundled FFmpeg
-│   └── web/                 # Next.js App Router + Tailwind CSS v4 + shadcn/ui
+│   ├── api/                 # FastAPI, uv, SQLAlchemy (async), Alembic, yt-dlp, FFmpeg
+│   └── web/                 # Next.js App Router, Tailwind CSS v4, shadcn/ui
 ├── packages/
 │   └── shared/              # Shared TypeScript API contracts & formatting helpers
 ├── scripts/
 │   └── start.ps1            # Windows PowerShell 5.1 bootstrap & launcher
-├── storage/                 # Created at runtime (gitignored): SQLite DB, cached media & ZIPs
-├── start.bat                # Windows one-click launcher
-├── start.sh                 # macOS / Linux one-click launcher
-├── .env.example             # Root environment template (shared by both web & api)
-├── docker-compose.yml       # Optional PostgreSQL 17 (if opting out of local SQLite)
-├── turbo.json
-└── AGENTS.md                # UI component, DB portability & stack conventions
+├── docs/assets/             # Brand SVG assets (light & dark variants)
+├── storage/                 # Runtime data (gitignored): SQLite DB, cached media & ZIPs
+├── start.bat / start.sh     # One-click platform launchers
+├── docker-compose.yml       # Optional PostgreSQL 17 service
+└── .env.example             # Root environment template shared by web & api
 ```
 
-## Features
+### Switching to PostgreSQL
 
-- **Video & Playlist Inspection (`POST /api/v1/info`)**:
-  - Supports single videos (`watch`, `youtu.be`, `shorts`, `music.youtube.com`) and playlists.
-  - Single videos return metadata (`title`, `description`, `thumbnail`, `duration`, `channel`, `view_count`), the 4 MP3 bitrates (`96kbps`, `128kbps`, `256kbps`, `320kbps`), and **only the exact native MP4 resolutions** available on that video (with remux vs. H.264 transcode indicators).
-  - Playlists use fast `extract_flat` listing so entries appear immediately; individual tracks can be inspected or selected for batch conversion.
-  - Active/upcoming livestreams are rejected cleanly.
-- **Smart FFmpeg Pipeline (with Bundled Fallback)**:
-  - Uses system `ffmpeg` from `PATH` if installed, and automatically falls back to the **bundled `imageio-ffmpeg` binary** (including passing `ffmpeg_location` to `yt-dlp`) — zero manual FFmpeg installation needed.
-  - **MP3**: Encodes with `libmp3lame` at `96 / 128 / 256 / 320 kbps`. Requests outside the standard tiers (e.g. `360kbps`) automatically map to the closest valid MP3 tier (`320kbps`) and return `matched_quality`.
-  - **MP4**: Remux-first for native H.264 + AAC streams (`-c:v copy -movflags +faststart`), falling back to `libx264` + `aac` only when the chosen resolution is VP9/AV1/Opus. **Never upscales or resizes video.**
-  - Embeds title, channel/artist, and cover thumbnail art (`mutagen` ID3v2 / MP4 atoms) and serves downloads with sanitized human-readable filenames.
-- **Async Jobs, Live SSE Progress & Bounded Caching**:
-  - Bounded in-process async worker pool (`MAX_CONCURRENT_JOBS=3`) backed by SQLAlchemy (`jobs`, `batches`, `media_cache`) — defaults to zero-setup local SQLite (`./storage/yt_downloader.db` with WAL mode), with zero-code-change PostgreSQL support via `DATABASE_URL`.
-  - Live Server-Sent Events (`/api/v1/jobs/{id}/events`, `/api/v1/batches/{id}/events`) plus REST status snapshots.
-  - Instant disk cache reuse for identical `(video_id, type, matched_quality)` while files are within TTL (default `1h`), with bounded disk cache caps (`MAX_CACHE_SIZE_MB=2048`, `MAX_CACHE_FILES=200`) and automatic periodic cleanup (`CLEANUP_INTERVAL_MINUTES=5`).
-  - Playlist batches produce individual download links plus an on-demand **Download All as ZIP** endpoint (`/api/v1/batches/{id}/zip`).
-- **Personal Live Queue & Shared History**:
-  - **Personal Queue (browser-scoped):** Each browser/device tracks only the jobs and batches it queued via `localStorage` (synced across tabs). Items automatically dismiss 2 minutes after you click Download (or on page reload once downloaded), with manual dismiss and **Clear finished** controls.
-  - **Download History (server-backed):** Paginated, searchable, filterable history across sessions; expired or evicted files stay in history and can be re-queued in one click.
-- **Next.js + shadcn/ui Workspace**:
-  - Built exclusively with official `shadcn/ui` primitives (`apps/web/src/components/ui/*`), with Light/Dark/System theme switching and live API + FFmpeg health status.
-  - Add more components anytime with: `pnpm --filter web dlx shadcn@latest add <component>`
+The backend uses portable SQLAlchemy ORM models and Alembic batch migrations verified against both SQLite and PostgreSQL (`apps/api/tests/test_db_portability.py`). To switch to PostgreSQL:
 
-## Manual Setup (For Developers)
-
-If you already have **Node.js 20+**, **pnpm**, and **uv** installed and prefer running commands directly:
-
-1. **Copy environment variables**:
-   ```bash
-   cp .env.example .env
-   ```
-   *(Windows PowerShell: `Copy-Item .env.example .env`)*
-
-2. **Install dependencies**:
-   ```bash
-   pnpm install
-   cd apps/api && uv sync
-   ```
-
-3. *(Optional)* Run Alembic migrations explicitly (SQLite tables are also auto-created on startup at `./storage/yt_downloader.db`):
-   ```bash
-   pnpm --filter @yt-downloader/api db:upgrade
-   ```
-
-4. **Start both Next.js (`:3000`) and FastAPI (`:8000`) via Turborepo**:
-   ```bash
-   pnpm dev
-   ```
-   - Web UI: `http://localhost:3000`
-   - FastAPI Swagger Docs: `http://localhost:8000/docs`
-
-## LAN / Phone Access
-
-Both Next.js (`0.0.0.0:3000`) and FastAPI (`0.0.0.0:8000`) bind to all local interfaces by default:
-
-1. Start the app (`start.bat` / `./start.sh` automatically prints your phone URL, or check your PC's LAN IP via `ipconfig` / `ip a`).
-2. *(Optional)* Set `LOCAL_IP=<your-pc-ip>` in the root `.env`.
-   - Both `apps/web/next.config.ts` and `apps/api/app/config.py` read the root `.env` / `.env.local` directly.
-   - Local non-internal IPv4 addresses are also auto-detected by Next.js `allowedDevOrigins`, and RFC 1918 private LAN IPs (`192.168.x.x`, `10.x.x.x`, `172.16-31.x.x`) are allowed automatically by FastAPI CORS. Setting `LOCAL_IP` is useful for explicit overrides, custom hostnames, or VPN/Tailscale IPs.
-3. Open `http://<your-pc-ip>:3000` from your phone on the same Wi-Fi/LAN. The frontend automatically points API calls to `http://<your-pc-ip>:8000` while keeping `localhost` working on your PC.
-   - *Tip (Windows):* Make sure your network profile is set to **Private** and Windows Firewall allows Node.js (`:3000`) and Python (`:8000`) on Private networks.
-
-## Switching to PostgreSQL (Optional / Deployment)
-
-The backend stays dual-compatible with SQLite and PostgreSQL (verified automatically in `apps/api/tests/test_db_portability.py`). To switch to PostgreSQL later:
-
-1. Start a PostgreSQL instance (locally via `pnpm db:up`, or your managed cloud Postgres).
+1. Start PostgreSQL locally via `pnpm db:up` (or provision a managed PostgreSQL instance).
 2. Update `DATABASE_URL` in `.env`:
+
    ```env
    DATABASE_URL=postgresql+asyncpg://ytdl:ytdl_password@localhost:5432/yt_downloader
    ```
-3. Apply migrations and start the API:
+
+3. Run migrations and restart:
+
    ```bash
    pnpm --filter @yt-downloader/api db:upgrade
    pnpm dev
    ```
 
-## Configuration (`.env`)
+## Configuration
 
-Root `.env` (and optional `.env.local` overrides) are shared by both `apps/api` and `apps/web`:
+The root `.env` (and optional `.env.local` overrides) is loaded directly by both `apps/api` and `apps/web`.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `DATABASE_URL` | `sqlite+aiosqlite:///./storage/yt_downloader.db` | Async SQLAlchemy DB URL (SQLite or `postgresql+asyncpg://...`) |
-| `LOCAL_IP` | *(auto-detected)* | Optional LAN IP/hostname added to Next.js `allowedDevOrigins` and FastAPI CORS |
-| `ALLOWED_DEV_ORIGINS` | *(empty)* | Extra comma-separated hostnames/IPs (e.g. Tailscale or `*.local`) for Next.js dev HMR |
-| `API_HOST` / `API_PORT` | `0.0.0.0` / `8000` | FastAPI dev server bind host and port |
-| `WEB_PORT` | `3000` | Next.js dev/start port and default localhost/LAN CORS port |
-| `CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Explicit comma-separated CORS origins |
-| `NEXT_PUBLIC_API_URL` | `http://localhost:<API_PORT>` | Optional backend API URL override (defaults from `API_PORT` and auto-rewrites `localhost` to LAN host on other devices) |
-| `STORAGE_DIR` | `./storage` | Directory for cached media, temp files, ZIPs, and default SQLite DB |
-| `FILE_TTL_HOURS` | `1` | Hours before cached media files expire and are cleaned up |
+| `DATABASE_URL` | `sqlite+aiosqlite:///./storage/yt_downloader.db` | Async SQLAlchemy connection string (SQLite or `postgresql+asyncpg://...`) |
+| `API_HOST` / `API_PORT` | `0.0.0.0` / `8000` | FastAPI bind host and port |
+| `WEB_PORT` | `3000` | Next.js server port and default localhost/LAN CORS port |
+| `LOCAL_IP` | *(auto-detected)* | Optional LAN IP or hostname added to Next.js `allowedDevOrigins` and FastAPI CORS |
+| `ALLOWED_DEV_ORIGINS` | *(empty)* | Extra comma-separated hostnames/IPs (e.g. Tailscale or `*.local`) for Next.js HMR |
+| `CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Explicit comma-separated allowed CORS origins |
+| `NEXT_PUBLIC_API_URL` | `http://localhost:<API_PORT>` | Optional API base URL override (auto-rewrites `localhost` to LAN host on remote devices) |
+| `STORAGE_DIR` | `./storage` | Directory for cached media, temp workspace, ZIP archives, and default SQLite DB |
+| `FILE_TTL_HOURS` | `1` | Hours before cached media files expire and become eligible for cleanup |
 | `INFO_CACHE_TTL_MINUTES` | `30` | Minutes to cache `/api/v1/info` metadata lookups |
-| `CLEANUP_INTERVAL_MINUTES` | `5` | Background cleanup and cache-limit enforcement interval |
-| `MAX_CACHE_SIZE_MB` | `2048` | Max cached disk usage in MB (`0` disables size cap) |
-| `MAX_CACHE_FILES` | `200` | Max cached media files (`0` disables count cap) |
-| `MAX_CONCURRENT_JOBS` | `3` | Max concurrent `yt-dlp` / FFmpeg conversion workers |
-| `YTDLP_COOKIES_FILE` | *(unset)* | Optional path to a Netscape `cookies.txt` file for age-restricted/bot-checked videos |
-| `YTDLP_COOKIES_FROM_BROWSER` | *(unset)* | Optional browser name (e.g. `chrome`, `firefox`) for `yt-dlp --cookies-from-browser` |
+| `CLEANUP_INTERVAL_MINUTES` | `5` | Interval for background expiration and cache-cap enforcement |
+| `MAX_CACHE_SIZE_MB` | `2048` | Maximum disk cache size in MB (`0` disables size limit) |
+| `MAX_CACHE_FILES` | `200` | Maximum cached media files (`0` disables count limit) |
+| `MAX_CONCURRENT_JOBS` | `3` | Maximum concurrent `yt-dlp` / FFmpeg worker tasks |
+| `YTDLP_COOKIES_FILE` | *(unset)* | Optional path to a Netscape `cookies.txt` file for age-restricted or bot-checked videos |
+| `YTDLP_COOKIES_FROM_BROWSER` | *(unset)* | Optional browser name (e.g. `chrome`, `firefox`) passed to `yt-dlp --cookies-from-browser` |
 
-## API Endpoints
+> [!IMPORTANT]
+> If you frequently hit YouTube bot checks or download age-restricted videos, configure either `YTDLP_COOKIES_FILE` or `YTDLP_COOKIES_FROM_BROWSER` in `.env` and restart the API.
+
+## API Reference
+
+Interactive Swagger documentation is available at `http://localhost:8000/docs` whenever the API is running.
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| `GET` | `/health` | Health check (`ffmpeg` + `yt-dlp` version) |
-| `POST` | `/api/v1/info` | Inspect single video or playlist (`mode`: `auto` \| `video` \| `playlist`) |
-| `POST` | `/api/v1/downloads` | Queue single video download (`{ link, option: { type, quality } }`) |
-| `GET` | `/api/v1/jobs/{id}` | Job snapshot & download URL |
-| `GET` | `/api/v1/jobs/{id}/events` | Live SSE progress stream |
-| `POST` | `/api/v1/jobs/{id}/cancel` | Cancel queued/active job |
-| `POST` | `/api/v1/jobs/{id}/retry` | Retry failed/cancelled/expired job |
-| `GET` | `/api/v1/jobs/{id}/file` | Download converted MP3/MP4 file |
-| `POST` | `/api/v1/batches` | Queue playlist batch conversion |
-| `GET` | `/api/v1/batches` | List recent batches |
-| `GET` | `/api/v1/batches/{id}` | Batch snapshot + child jobs |
-| `GET` | `/api/v1/batches/{id}/events` | Live SSE batch progress stream |
-| `GET` | `/api/v1/batches/{id}/zip` | Download all completed batch files as `.zip` |
-| `GET` | `/api/v1/history` | Paginated, filterable job history |
-| `DELETE` | `/api/v1/history/{id}` | Delete history entry (and unreferenced file) |
+| `GET` | `/health` | Service health (`ffmpeg` availability and `yt-dlp` version) |
+| `POST` | `/api/v1/info` | Inspect a video or playlist (`mode`: `auto` \| `video` \| `playlist`, optional `refresh`) |
+| `POST` | `/api/v1/downloads` | Queue a single video conversion (`{ link, option: { type, quality } }`) |
+| `GET` | `/api/v1/jobs/{id}` | Retrieve job status snapshot and download URL |
+| `GET` | `/api/v1/jobs/{id}/events` | Stream live job progress via Server-Sent Events (SSE) |
+| `POST` | `/api/v1/jobs/{id}/cancel` | Cancel a queued or active job |
+| `POST` | `/api/v1/jobs/{id}/retry` | Re-queue a failed, cancelled, or expired job |
+| `GET` | `/api/v1/jobs/{id}/file` | Download the converted MP3/MP4 file |
+| `POST` | `/api/v1/batches` | Queue a playlist batch conversion (optionally filtered by `video_ids`) |
+| `GET` | `/api/v1/batches` | List recent playlist batches (latest 20) |
+| `GET` | `/api/v1/batches/{id}` | Retrieve batch status and child jobs |
+| `GET` | `/api/v1/batches/{id}/events` | Stream live batch progress via Server-Sent Events (SSE) |
+| `GET` | `/api/v1/batches/{id}/zip` | Download all completed files in a batch as a `.zip` archive |
+| `GET` | `/api/v1/history` | Paginated, filterable job history (`limit`, `offset`, `status`, `media_type`, `q`) |
+| `DELETE` | `/api/v1/history/{id}` | Delete a history entry (and remove its disk file if unreferenced) |
 
-## Commands
+### Example Request
 
 ```bash
-start.bat                                   # Windows one-click setup & launch
-./start.sh                                  # macOS / Linux one-click setup & launch
-pnpm dev                                    # Run web + api natively with Turborepo (SQLite default)
-pnpm build                                  # Build all workspaces
-pnpm typecheck                              # Type-check all workspaces
-pnpm lint                                   # Lint web (ESLint) + api (Ruff)
-pnpm test                                   # Run backend pytest suite (includes SQLite + Postgres & FFmpeg checks)
-pnpm --filter @yt-downloader/api db:upgrade # Apply Alembic migrations to DATABASE_URL
-pnpm db:up                                  # Optional: start local PostgreSQL container
-pnpm db:down                                # Optional: stop local PostgreSQL container
-pnpm db:logs                                # Optional: tail local PostgreSQL container logs
+curl -X POST http://localhost:8000/api/v1/downloads \
+  -H "Content-Type: application/json" \
+  -d '{
+    "link": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "option": { "type": "mp3", "quality": "320kbps" }
+  }'
 ```
+
+## Troubleshooting
+
+<details>
+<summary><strong>YouTube returns sign-in, age-restriction, or bot-check errors</strong></summary>
+
+Set `YTDLP_COOKIES_FILE=./cookies.txt` (Netscape format) or `YTDLP_COOKIES_FROM_BROWSER=chrome` in `.env`, then restart the backend. Keeping `yt-dlp` updated (`cd apps/api && uv lock --upgrade-package yt-dlp && uv sync`) also resolves most extraction breakages.
+
+</details>
+
+<details>
+<summary><strong>Phone or another device on Wi-Fi cannot reach the app</strong></summary>
+
+1. Verify both devices are on the same local network.
+2. On Windows, switch your network profile to **Private** and allow inbound connections for Node.js (`:3000`) and Python (`:8000`) in Windows Defender Firewall.
+3. If accessing over Tailscale or a custom hostname, add the address to `LOCAL_IP` or `ALLOWED_DEV_ORIGINS` in `.env`.
+
+</details>
+
+<details>
+<summary><strong>Header shows "FFmpeg missing"</strong></summary>
+
+The API automatically uses `imageio-ffmpeg` when system `ffmpeg` is absent. If the health badge still reports FFmpeg missing, re-sync Python dependencies (`cd apps/api && uv sync`) or install system FFmpeg (`winget install Gyan.FFmpeg` / `brew install ffmpeg`).
+
+</details>
+
+<details>
+<summary><strong>Download returns 410 Gone (file expired)</strong></summary>
+
+Cached files expire after `FILE_TTL_HOURS` (default `1` hour) or when cache caps (`MAX_CACHE_SIZE_MB` / `MAX_CACHE_FILES`) are reached. Re-queue the item directly from the **History** panel or via `POST /api/v1/jobs/{id}/retry`.
+
+</details>
