@@ -3,21 +3,31 @@ param(
     [switch]$SetupOnly,
     [switch]$NoBrowser,
     [switch]$NoPause,
+    [switch]$Tui,
     [switch]$Help
 )
 
 $ErrorActionPreference = "Continue"
 
+try {
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [Console]::InputEncoding = $utf8NoBom
+    [Console]::OutputEncoding = $utf8NoBom
+} catch {
+    # Ignore when running without an interactive console handle
+}
+
 if ($Help) {
     Write-Host ""
     Write-Host "Personal YT Downloader Launcher (Windows)" -ForegroundColor Cyan
     Write-Host "Usage:"
-    Write-Host "  start.bat [-SetupOnly] [-NoBrowser] [-NoPause] [-Help]"
+    Write-Host "  start.bat [-SetupOnly] [-NoBrowser] [-NoPause] [-Tui] [-Help]"
     Write-Host ""
     Write-Host "Options:"
     Write-Host "  -SetupOnly   Install/verify tools and dependencies, then exit without starting servers."
-    Write-Host "  -NoBrowser   Start servers without opening http://localhost:3000 automatically."
+    Write-Host "  -NoBrowser   Start servers without opening the web app in your browser automatically."
     Write-Host "  -NoPause     Do not wait for a keypress if an error occurs."
+    Write-Host "  -Tui         Launch with the Turborepo split-pane TUI (pnpm dev) instead of the pinned info banner."
     Write-Host "  -Help        Show this help message."
     Write-Host ""
     exit 0
@@ -473,24 +483,49 @@ $lanIp = Get-LocalLanIPv4
 $webPort = Get-ConfiguredPort -Key "WEB_PORT" -DefaultPort 3000
 $apiPort = Get-ConfiguredPort -Key "API_PORT" -DefaultPort 8000
 
-Write-Host ""
-Write-Host "==================================================" -ForegroundColor Green
-Write-Host "  Personal YT Downloader is starting..." -ForegroundColor Green
-Write-Host "--------------------------------------------------" -ForegroundColor DarkGray
-Write-Host "  On this PC:    http://localhost:${webPort}" -ForegroundColor White
-if (-not [string]::IsNullOrWhiteSpace($lanIp)) {
-    Write-Host "  On your phone: http://${lanIp}:${webPort}  (same Wi-Fi)" -ForegroundColor White
-}
-Write-Host "  API Docs:      http://localhost:${apiPort}/docs" -ForegroundColor White
-Write-Host "--------------------------------------------------" -ForegroundColor DarkGray
-Write-Host "  Press Ctrl+C to stop." -ForegroundColor Yellow
-Write-Host "==================================================" -ForegroundColor Green
-Write-Host ""
+if ($Tui) {
+    Write-Host ""
+    Write-Host "==================================================" -ForegroundColor Green
+    Write-Host "  Personal YT Downloader is starting..." -ForegroundColor Green
+    Write-Host "--------------------------------------------------" -ForegroundColor DarkGray
+    Write-Host "  On this PC:    http://localhost:${webPort}" -ForegroundColor White
+    if (-not [string]::IsNullOrWhiteSpace($lanIp)) {
+        Write-Host "  On your phone: http://${lanIp}:${webPort}  (same Wi-Fi)" -ForegroundColor White
+    }
+    Write-Host "  API Docs:      http://localhost:${apiPort}/docs" -ForegroundColor White
+    Write-Host "--------------------------------------------------" -ForegroundColor DarkGray
+    Write-Host "  Press Ctrl+C to stop." -ForegroundColor Yellow
+    Write-Host "==================================================" -ForegroundColor Green
+    Write-Host ""
 
-if (-not $NoBrowser) {
-    Start-BrowserWatcher -Url "http://localhost:${webPort}"
+    if (-not $NoBrowser) {
+        Start-BrowserWatcher -Url "http://localhost:${webPort}"
+    }
+
+    Set-Location -LiteralPath $RepoRoot
+    Invoke-Pnpm @("dev")
+    exit $LASTEXITCODE
+}
+
+$launcherPath = Join-Path $RepoRoot "scripts\launcher.mjs"
+if (-not (Test-Path -LiteralPath $launcherPath -PathType Leaf)) {
+    Write-Fail "Launcher script not found at: $launcherPath"
+    exit 1
+}
+
+$launcherArgs = @(
+    $launcherPath,
+    "--web-port", "$webPort",
+    "--api-port", "$apiPort"
+)
+if (-not [string]::IsNullOrWhiteSpace($lanIp)) {
+    $launcherArgs += @("--detected-lan-ip", $lanIp)
+}
+if ($NoBrowser) {
+    $launcherArgs += "--no-browser"
 }
 
 Set-Location -LiteralPath $RepoRoot
-Invoke-Pnpm @("dev")
+$global:LASTEXITCODE = 0
+& node @launcherArgs
 exit $LASTEXITCODE

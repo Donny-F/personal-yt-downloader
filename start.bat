@@ -1,6 +1,7 @@
 @echo off
 setlocal EnableExtensions
 
+chcp 65001 >nul 2>&1
 title Personal YT Downloader
 
 set "NO_PAUSE=0"
