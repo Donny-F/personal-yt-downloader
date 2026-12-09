@@ -28,6 +28,7 @@ import {
   formatQualityDisplay,
   formatRelativeTime,
   formatRemainingTtl,
+  resolveYouTubeVideoUrl,
 } from "@/lib/format";
 import { useNow } from "@/lib/hooks";
 import { InfoTooltip } from "@/components/info-tooltip";
@@ -380,6 +381,10 @@ export function HistoryPanel({
                   item.matched_quality,
                 );
                 const downloadHref = resolveFileUrl(item.download_url);
+                const youtubeHref = resolveYouTubeVideoUrl(
+                  item.source_url,
+                  item.video_id,
+                );
                 const ttl =
                   nowMs != null
                     ? formatRemainingTtl(item.expires_at, nowMs)
@@ -397,32 +402,75 @@ export function HistoryPanel({
                   <TableRow key={item.id}>
                     <TableCell className="max-w-[320px] pl-4">
                       <div className="flex items-center gap-3">
-                        <div className="relative h-9 w-16 shrink-0 overflow-hidden rounded bg-muted ring-1 ring-border">
-                          {item.thumbnail ? (
-                            <img
-                              src={item.thumbnail}
-                              alt=""
-                              loading="lazy"
-                              decoding="async"
-                              className="size-full object-cover"
-                            />
-                          ) : (
-                            <div className="flex size-full items-center justify-center text-muted-foreground">
-                              {item.media_type === "mp3" ? (
-                                <Music aria-hidden="true" className="size-3.5" />
-                              ) : (
-                                <Film aria-hidden="true" className="size-3.5" />
-                              )}
-                            </div>
-                          )}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <p
-                            className="truncate text-sm font-medium text-foreground"
-                            title={item.title}
+                        {youtubeHref ? (
+                          <a
+                            href={youtubeHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={`Open ${item.title} on YouTube`}
+                            title="Open on YouTube"
+                            className="group/thumb relative block h-9 w-16 shrink-0 overflow-hidden rounded bg-muted ring-1 ring-border transition hover:ring-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           >
-                            {item.title}
-                          </p>
+                            {item.thumbnail ? (
+                              <img
+                                src={item.thumbnail}
+                                alt=""
+                                loading="lazy"
+                                decoding="async"
+                                className="size-full object-cover transition-transform duration-150 group-hover/thumb:scale-105"
+                              />
+                            ) : (
+                              <div className="flex size-full items-center justify-center text-muted-foreground transition-colors group-hover/thumb:text-foreground">
+                                {item.media_type === "mp3" ? (
+                                  <Music aria-hidden="true" className="size-3.5" />
+                                ) : (
+                                  <Film aria-hidden="true" className="size-3.5" />
+                                )}
+                              </div>
+                            )}
+                          </a>
+                        ) : (
+                          <div className="relative h-9 w-16 shrink-0 overflow-hidden rounded bg-muted ring-1 ring-border">
+                            {item.thumbnail ? (
+                              <img
+                                src={item.thumbnail}
+                                alt=""
+                                loading="lazy"
+                                decoding="async"
+                                className="size-full object-cover"
+                              />
+                            ) : (
+                              <div className="flex size-full items-center justify-center text-muted-foreground">
+                                {item.media_type === "mp3" ? (
+                                  <Music aria-hidden="true" className="size-3.5" />
+                                ) : (
+                                  <Film aria-hidden="true" className="size-3.5" />
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex min-w-0">
+                            {youtubeHref ? (
+                              <a
+                                href={youtubeHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={item.title}
+                                className="truncate rounded-xs text-sm font-medium text-foreground underline-offset-2 transition-colors hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              >
+                                {item.title}
+                              </a>
+                            ) : (
+                              <p
+                                className="truncate text-sm font-medium text-foreground"
+                                title={item.title}
+                              >
+                                {item.title}
+                              </p>
+                            )}
+                          </div>
                           <p className="truncate text-xs text-muted-foreground">
                             {item.channel || item.video_id}
                           </p>

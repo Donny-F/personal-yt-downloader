@@ -196,6 +196,42 @@ export function validateYouTubeLink(raw: string): string | null {
   return null;
 }
 
+function toSafeHttpUrl(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function resolveYouTubeVideoUrl(
+  sourceUrl: string | null | undefined,
+  videoId: string | null | undefined,
+): string | null {
+  const safe = toSafeHttpUrl(sourceUrl);
+  if (safe) return safe;
+  const id = videoId?.trim();
+  return id ? `https://www.youtube.com/watch?v=${encodeURIComponent(id)}` : null;
+}
+
+export function resolveYouTubePlaylistUrl(
+  sourceUrl: string | null | undefined,
+  playlistId: string | null | undefined,
+): string | null {
+  const safe = toSafeHttpUrl(sourceUrl);
+  if (safe) return safe;
+  const id = playlistId?.trim();
+  return id
+    ? `https://www.youtube.com/playlist?list=${encodeURIComponent(id)}`
+    : null;
+}
+
 export function formatExpiredReason(
   reason: ExpiredReason | null | undefined,
   ttlExpired = false,

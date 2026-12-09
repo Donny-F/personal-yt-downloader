@@ -38,6 +38,8 @@ import {
   formatQualityDisplay,
   formatRemainingTtl,
   formatStageLabel,
+  resolveYouTubePlaylistUrl,
+  resolveYouTubeVideoUrl,
 } from "@/lib/format";
 import { useNow } from "@/lib/hooks";
 import { InfoTooltip } from "@/components/info-tooltip";
@@ -219,6 +221,7 @@ function JobRow({
     job.matched_quality,
   );
   const downloadHref = resolveFileUrl(job.download_url);
+  const youtubeHref = resolveYouTubeVideoUrl(job.source_url, job.video_id);
   const ttl =
     nowMs != null ? formatRemainingTtl(job.expires_at, nowMs) : null;
   const isExpiredCompleted =
@@ -247,40 +250,85 @@ function JobRow({
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex min-w-0 flex-1 items-start gap-3">
-          <div
-            className={`relative shrink-0 overflow-hidden rounded bg-muted ring-1 ring-border ${
-              compact ? "h-9 w-16" : "h-12 w-20"
-            }`}
-          >
-            {job.thumbnail ? (
-              <img
-                src={job.thumbnail}
-                alt=""
-                loading="lazy"
-                decoding="async"
-                className="size-full object-cover"
-              />
-            ) : (
-              <div className="flex size-full items-center justify-center text-muted-foreground">
-                {job.media_type === "mp3" ? (
-                  <Music aria-hidden="true" className="size-4" />
-                ) : (
-                  <Film aria-hidden="true" className="size-4" />
-                )}
-              </div>
-            )}
-          </div>
+          {youtubeHref ? (
+            <a
+              href={youtubeHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`Open ${job.title} on YouTube`}
+              title="Open on YouTube"
+              className={`group/thumb relative block shrink-0 overflow-hidden rounded bg-muted ring-1 ring-border transition hover:ring-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                compact ? "h-9 w-16" : "h-12 w-20"
+              }`}
+            >
+              {job.thumbnail ? (
+                <img
+                  src={job.thumbnail}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  className="size-full object-cover transition-transform duration-150 group-hover/thumb:scale-105"
+                />
+              ) : (
+                <div className="flex size-full items-center justify-center text-muted-foreground transition-colors group-hover/thumb:text-foreground">
+                  {job.media_type === "mp3" ? (
+                    <Music aria-hidden="true" className="size-4" />
+                  ) : (
+                    <Film aria-hidden="true" className="size-4" />
+                  )}
+                </div>
+              )}
+            </a>
+          ) : (
+            <div
+              className={`relative shrink-0 overflow-hidden rounded bg-muted ring-1 ring-border ${
+                compact ? "h-9 w-16" : "h-12 w-20"
+              }`}
+            >
+              {job.thumbnail ? (
+                <img
+                  src={job.thumbnail}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  className="size-full object-cover"
+                />
+              ) : (
+                <div className="flex size-full items-center justify-center text-muted-foreground">
+                  {job.media_type === "mp3" ? (
+                    <Music aria-hidden="true" className="size-4" />
+                  ) : (
+                    <Film aria-hidden="true" className="size-4" />
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="min-w-0 flex-1 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <p
-                className={`truncate font-medium text-foreground ${
-                  compact ? "text-xs sm:text-sm" : "text-sm"
-                }`}
-                title={job.title}
-              >
-                {job.title}
-              </p>
+            <div className="flex min-w-0 items-center gap-1.5">
+              {youtubeHref ? (
+                <a
+                  href={youtubeHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={job.title}
+                  className={`truncate rounded-xs font-medium text-foreground underline-offset-2 transition-colors hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                    compact ? "text-xs sm:text-sm" : "text-sm"
+                  }`}
+                >
+                  {job.title}
+                </a>
+              ) : (
+                <p
+                  className={`truncate font-medium text-foreground ${
+                    compact ? "text-xs sm:text-sm" : "text-sm"
+                  }`}
+                  title={job.title}
+                >
+                  {job.title}
+                </p>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
@@ -536,6 +584,10 @@ function BatchCard({
   );
   const progress = clampProgress(batch.progress);
   const zipHref = resolveFileUrl(batch.zip_download_url);
+  const playlistHref = resolveYouTubePlaylistUrl(
+    batch.source_url,
+    batch.playlist_id,
+  );
   const isBatchFinished =
     isTerminalBatchStatus(batch.status) &&
     (batch.jobs.length === 0 ||
@@ -598,8 +650,22 @@ function BatchCard({
               ) : null}
             </div>
 
-            <CardTitle className="truncate text-sm font-semibold sm:text-base">
-              {batch.title}
+            <CardTitle className="flex min-w-0 text-sm font-semibold sm:text-base">
+              {playlistHref ? (
+                <a
+                  href={playlistHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={batch.title}
+                  className="truncate rounded-xs underline-offset-2 transition-colors hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {batch.title}
+                </a>
+              ) : (
+                <span className="truncate" title={batch.title}>
+                  {batch.title}
+                </span>
+              )}
             </CardTitle>
 
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs text-muted-foreground tabular-nums">
