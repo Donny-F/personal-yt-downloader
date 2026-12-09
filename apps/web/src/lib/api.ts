@@ -293,6 +293,26 @@ export async function getBatch(batchId: string): Promise<BatchResponse> {
   );
 }
 
+export async function cancelBatch(batchId: string): Promise<BatchResponse> {
+  return apiRequest<BatchResponse>(
+    `/api/v1/batches/${encodeURIComponent(batchId)}/cancel`,
+    {
+      method: "POST",
+    },
+  );
+}
+
+export async function retryFailedBatchJobs(
+  batchId: string,
+): Promise<BatchResponse> {
+  return apiRequest<BatchResponse>(
+    `/api/v1/batches/${encodeURIComponent(batchId)}/retry-failed`,
+    {
+      method: "POST",
+    },
+  );
+}
+
 export function subscribeBatchEvents(
   batchId: string,
   onBatch: (batch: BatchResponse) => void,

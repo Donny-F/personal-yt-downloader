@@ -151,10 +151,20 @@ export function resetBatchTrackDownload(
   jobId: string,
   now: number = Date.now(),
 ): PersonalQueueState {
+  return resetBatchTracksDownload(state, batchId, [jobId], now);
+}
+
+export function resetBatchTracksDownload(
+  state: PersonalQueueState,
+  batchId: string,
+  jobIds: string[],
+  now: number = Date.now(),
+): PersonalQueueState {
   const existing = state.batches.find((entry) => entry.id === batchId);
   if (!existing) {
     return addTrackedBatch(state, batchId, now);
   }
+  const resetIds = new Set(jobIds);
   return {
     ...state,
     batches: state.batches.map((entry) =>
@@ -163,7 +173,7 @@ export function resetBatchTrackDownload(
             ...entry,
             downloadedAt: null,
             downloadedJobIds: entry.downloadedJobIds.filter(
-              (id) => id !== jobId,
+              (id) => !resetIds.has(id),
             ),
           }
         : entry,

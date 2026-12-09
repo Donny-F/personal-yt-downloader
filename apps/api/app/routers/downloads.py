@@ -21,6 +21,7 @@ from app.services.worker import (
     ACTIVE_JOB_STATUSES,
     TERMINAL_JOB_STATUSES,
     build_cache_key,
+    find_active_job,
     find_cached_job,
     worker_manager,
 )
@@ -104,6 +105,10 @@ async def create_download(
         await db.commit()
         await db.refresh(job)
         return JobResponse.from_orm_job(job)
+
+    active_job = await find_active_job(db, cache_key)
+    if active_job is not None:
+        return JobResponse.from_orm_job(active_job)
 
     job = Job(
         video_id=video_info.video_id,

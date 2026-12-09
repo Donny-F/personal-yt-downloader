@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Sequence
 
 import uvicorn
@@ -18,7 +19,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         action="store_true",
         help="Disable auto-reload for production/launcher mode.",
     )
-    args = parser.parse_args(argv)
+    args = parser.parse_args([] if argv is None else list(argv))
 
     uvicorn.run(
         "app.main:app",
@@ -29,4 +30,4 @@ def main(argv: Sequence[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])
