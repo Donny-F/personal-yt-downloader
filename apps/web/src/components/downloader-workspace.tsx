@@ -651,7 +651,7 @@ export function DownloaderWorkspace() {
             return;
           }
           const job = result.value;
-          // Drop completed jobs whose 1-hour cached file already expired (still in History)
+          // Drop completed jobs whose cached file already expired (still in History)
           if (job.status === "completed" && !job.file_available) {
             staleJobIds.add(job.id);
             return;

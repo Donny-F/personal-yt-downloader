@@ -39,6 +39,8 @@ export interface HealthResponse {
   status: string;
   ffmpeg: boolean;
   yt_dlp_version?: string;
+  cleanup_interval_seconds?: number;
+  next_cleanup_at?: string | null;
 }
 
 export interface HistoryQueryParams {

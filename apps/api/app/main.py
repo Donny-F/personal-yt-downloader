@@ -52,10 +52,13 @@ def create_app() -> FastAPI:
 
     @app.get("/health", tags=["health"])
     async def health_check() -> dict[str, object]:
+        next_cleanup = worker_manager.next_cleanup_at
         return {
             "status": "ok",
             "ffmpeg": ffmpeg_available(),
             "yt_dlp_version": get_yt_dlp_version(),
+            "cleanup_interval_seconds": worker_manager.get_cleanup_interval_seconds(),
+            "next_cleanup_at": next_cleanup.isoformat() if next_cleanup is not None else None,
         }
 
     app.include_router(info.router)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlencode, urlparse
 
@@ -59,7 +60,9 @@ class Settings(BaseSettings):
     )
 
     storage_dir: str = "./storage"
-    file_ttl_hours: float = 1.0
+    file_ttl_minutes: float | None = None
+    # Deprecated fallback for older .env files that still define FILE_TTL_HOURS
+    file_ttl_hours: float | None = None
     info_cache_ttl_minutes: int = 30
     cleanup_interval_minutes: int = 5
     max_cache_size_mb: int = 2048
@@ -71,6 +74,8 @@ class Settings(BaseSettings):
 
     @field_validator(
         "local_ip",
+        "file_ttl_minutes",
+        "file_ttl_hours",
         "ytdlp_cookies_file",
         "ytdlp_cookies_from_browser",
         "cors_origin_regex",
@@ -108,6 +113,18 @@ class Settings(BaseSettings):
                     port = parsed.port if parsed.port is not None else self.web_port
                     origins.append(f"http://{host}" if port == 80 else f"http://{host}:{port}")
         return list(dict.fromkeys(origins))
+
+    @property
+    def effective_file_ttl_minutes(self) -> float:
+        if self.file_ttl_minutes is not None:
+            return self.file_ttl_minutes
+        if self.file_ttl_hours is not None:
+            return self.file_ttl_hours * 60.0
+        return 60.0
+
+    @property
+    def file_ttl_timedelta(self) -> timedelta:
+        return timedelta(minutes=self.effective_file_ttl_minutes)
 
     @property
     def storage_root(self) -> Path:

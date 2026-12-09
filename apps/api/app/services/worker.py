@@ -6,7 +6,8 @@ import os
 import threading
 import time
 import zipfile
-from datetime import timedelta
+from collections import Counter
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -148,7 +149,33 @@ class WorkerManager:
         self._transcode_hints: dict[tuple[str, int], bool] = {}
         self._job_locks: dict[str, asyncio.Lock] = {}
         self._zip_locks: dict[str, asyncio.Lock] = {}
+        self._active_file_refs: Counter[str] = Counter()
+        self._next_cleanup_at: datetime | None = None
         self._running = False
+
+    def acquire_active_file(self, file_path: str) -> None:
+        self._active_file_refs[_norm_path(file_path)] += 1
+
+    def release_active_file(self, file_path: str) -> None:
+        norm = _norm_path(file_path)
+        count = self._active_file_refs.get(norm, 0)
+        if count <= 1:
+            self._active_file_refs.pop(norm, None)
+        else:
+            self._active_file_refs[norm] = count - 1
+
+    def is_file_active(self, file_path: str) -> bool:
+        return self._active_file_refs.get(_norm_path(file_path), 0) > 0
+
+    def active_file_paths(self) -> set[str]:
+        return {norm for norm, count in self._active_file_refs.items() if count > 0}
+
+    def get_cleanup_interval_seconds(self) -> int:
+        return max(60, settings.cleanup_interval_minutes * 60)
+
+    @property
+    def next_cleanup_at(self) -> datetime | None:
+        return self._next_cleanup_at
 
     def _get_cleanup_lock(self) -> asyncio.Lock:
         if self._cleanup_lock is None:
@@ -185,6 +212,9 @@ class WorkerManager:
             task = asyncio.create_task(self._worker_loop(idx), name=f"ytdl-worker-{idx}")
             self._workers.append(task)
 
+        self._next_cleanup_at = utcnow() + timedelta(
+            seconds=self.get_cleanup_interval_seconds()
+        )
         self._cleanup_task = asyncio.create_task(self._cleanup_loop(), name="ytdl-ttl-cleanup")
         logger.info("WorkerManager started with %d workers.", len(self._workers))
 
@@ -209,11 +239,13 @@ class WorkerManager:
         self._workers.clear()
         self._cleanup_task = None
         self._cleanup_lock = None
+        self._next_cleanup_at = None
         self._job_generations.clear()
         self._cancel_events.clear()
         self._transcode_hints.clear()
         self._job_locks.clear()
         self._zip_locks.clear()
+        self._active_file_refs.clear()
         self._queue = None
         logger.info("WorkerManager stopped.")
 
@@ -478,7 +510,7 @@ class WorkerManager:
                     job.error_message = None
                     job.expired_reason = None
                     job.completed_at = now
-                    job.expires_at = now + timedelta(hours=settings.file_ttl_hours)
+                    job.expires_at = now + settings.file_ttl_timedelta
                     job.updated_at = now
                     await session.commit()
                     await session.refresh(job)
@@ -688,7 +720,7 @@ class WorkerManager:
             job.error_message = None
             job.expired_reason = None
             job.completed_at = now
-            job.expires_at = now + timedelta(hours=settings.file_ttl_hours)
+            job.expires_at = now + settings.file_ttl_timedelta
             job.updated_at = now
             await session.commit()
             await self.enforce_cache_limits(
@@ -702,8 +734,9 @@ class WorkerManager:
                 await self.sync_batch(session, job.batch_id, invalidate_zip=True)
 
     async def _cleanup_loop(self) -> None:
-        interval = max(60, settings.cleanup_interval_minutes * 60)
+        interval = self.get_cleanup_interval_seconds()
         while self._running:
+            self._next_cleanup_at = utcnow() + timedelta(seconds=interval)
             try:
                 await asyncio.sleep(interval)
                 await self.run_cleanup_once()
@@ -747,7 +780,7 @@ class WorkerManager:
     ) -> dict[str, int]:
         max_bytes = max(0, settings.max_cache_size_mb) * 1024 * 1024
         max_files = max(0, settings.max_cache_files)
-        protected = {_norm_path(p) for p in (protect_file_paths or set())}
+        protected = {_norm_path(p) for p in (protect_file_paths or set())} | self.active_file_paths()
         now = utcnow()
 
         # Group jobs referencing existing physical files so shared cached files are counted once
@@ -868,7 +901,13 @@ class WorkerManager:
                     continue
                 for job in mentry["jobs"]:
                     job.file_path = None
-                    job.expired_reason = evict_reason
+                    if job.expired_reason is None:
+                        expires_at = ensure_utc(job.expires_at)
+                        job.expired_reason = (
+                            "ttl"
+                            if expires_at is not None and expires_at <= now
+                            else evict_reason
+                        )
                     job.updated_at = now
                     if job.batch_id:
                         affected_batches.add(job.batch_id)
@@ -922,31 +961,62 @@ class WorkerManager:
                     await session.delete(row)
                     deleted_cache += 1
 
-            # 2. Expired job files (keep DB history rows intact)
+            # 2. Expired job files (keep DB history rows intact; defer deletion if actively streaming or locked)
             job_rows = (
                 await session.execute(select(Job).where(Job.file_path.is_not(None)))
             ).scalars().all()
-            candidate_paths: set[str] = set()
+            expired_by_norm: dict[str, list[Job]] = {}
+            active_ref_norms: set[str] = set()
             for job in job_rows:
+                assert job.file_path is not None
+                norm = _norm_path(job.file_path)
                 expires_at = ensure_utc(job.expires_at)
                 if expires_at is not None and expires_at <= now:
-                    if job.file_path:
-                        candidate_paths.add(job.file_path)
+                    expired_by_norm.setdefault(norm, []).append(job)
+                else:
+                    active_ref_norms.add(norm)
+
+            for norm, expired_jobs in expired_by_norm.items():
+                sample_path = expired_jobs[0].file_path
+                assert sample_path is not None
+                if norm in active_ref_norms:
+                    for job in expired_jobs:
+                        job.file_path = None
+                        job.expired_reason = "ttl"
+                        job.updated_at = now
+                    continue
+
+                if self.is_file_active(sample_path):
+                    for job in expired_jobs:
+                        if job.expired_reason is None:
+                            job.expired_reason = "ttl"
+                            job.updated_at = now
+                    continue
+
+                path = Path(sample_path)
+                existed = path.is_file()
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.warning("Failed to delete expired file %s: %s", path, exc)
+                    for job in expired_jobs:
+                        if job.expired_reason is None:
+                            job.expired_reason = "ttl"
+                            job.updated_at = now
+                    continue
+
+                if existed:
+                    deleted_files += 1
+                for job in expired_jobs:
                     job.file_path = None
                     job.expired_reason = "ttl"
                     job.updated_at = now
 
-            await session.flush()
-
-            for file_path in candidate_paths:
-                if await safe_delete_file(session, file_path):
-                    deleted_files += 1
-
-            # 3. Expired batch ZIP archives
+            # 3. Expired batch ZIP archives (defer deletion if actively streaming or locked)
             batch_rows = (
                 await session.execute(select(Batch).where(Batch.zip_path.is_not(None)))
             ).scalars().all()
-            ttl_cutoff = now - timedelta(hours=settings.file_ttl_hours)
+            ttl_cutoff = now - settings.file_ttl_timedelta
             for batch in batch_rows:
                 assert batch.zip_path is not None
                 zip_file = Path(batch.zip_path)
@@ -956,10 +1026,13 @@ class WorkerManager:
                 has_available = any(is_job_file_available(j) for j in jobs)
                 updated_at = ensure_utc(batch.updated_at) or now
                 if not has_available or updated_at <= ttl_cutoff or not zip_file.is_file():
+                    if self.is_file_active(batch.zip_path):
+                        continue
                     try:
                         zip_file.unlink(missing_ok=True)
-                    except OSError:
-                        pass
+                    except OSError as exc:
+                        logger.warning("Failed to delete expired batch ZIP %s: %s", zip_file, exc)
+                        continue
                     batch.zip_path = None
                     deleted_zips += 1
 
