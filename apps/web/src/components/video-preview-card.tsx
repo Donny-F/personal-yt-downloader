@@ -163,12 +163,12 @@ export function VideoPreviewCard({
                 <TooltipTrigger asChild>
                   <Badge variant="secondary" className="gap-1">
                     <Database aria-hidden="true" className="size-3" />
-                    Cached metadata
+                    Saved info
                   </Badge>
                 </TooltipTrigger>
                 <TooltipContent side="bottom">
-                  Served from the 30-minute metadata cache. Enable Bypass cache
-                  to re-fetch live formats.
+                  Using saved video info (kept for 30 min). Turn on Bypass cache
+                  to re-check YouTube for the latest details.
                 </TooltipContent>
               </Tooltip>
             ) : null}

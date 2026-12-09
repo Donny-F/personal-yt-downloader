@@ -77,7 +77,7 @@ export function Header({
           label: "API offline",
           dotClass: "bg-destructive",
           badgeVariant: "destructive" as const,
-          detail: `Cannot reach ${apiBase}. Start the FastAPI server with pnpm dev.`,
+          detail: `Cannot reach ${apiBase}. Make sure the app is running (start.bat / ./start.sh).`,
         };
       default:
         return {
