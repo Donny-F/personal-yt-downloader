@@ -15,38 +15,51 @@
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20-3c873a?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Database](https://img.shields.io/badge/DB-SQLite%20%7C%20PostgreSQL-336791?style=flat-square&logo=postgresql&logoColor=white)](https://www.sqlalchemy.org/)
 
-Self-hosted full-stack YouTube MP3 & MP4 downloader with playlist batching, live SSE progress, and one-click local setup.
+Download YouTube videos and playlists as MP3 or MP4 on your PC or phone — self-hosted locally with one-click setup.
 
-[Features](#features) • [Getting Started](#getting-started) • [LAN & Phone Access](#lan--phone-access) • [Architecture](#architecture) • [Configuration](#configuration) • [API Reference](#api-reference) • [Troubleshooting](#troubleshooting)
+[Quick Start](#quick-start) • [Features](#features) • [Use on Your Phone](#use-on-your-phone) • [For Developers](#for-developers) • [Configuration](#configuration) • [API Reference](#api-reference) • [Troubleshooting](#troubleshooting)
 
 </div>
 
-**Personal YouTube Downloader** is a local-first web workspace and REST API powered by **FastAPI**, **yt-dlp**, **FFmpeg**, **Next.js (App Router)**, and **shadcn/ui** in a **Turborepo** monorepo. Paste a YouTube video or playlist URL to inspect native formats, convert audio or video with embedded metadata, monitor progress in real time, and download individual files or zipped playlists from your PC or phone.
+**Personal YouTube Downloader** is a local-first web app for converting YouTube videos, Shorts, and playlists into MP3 or MP4 files with embedded metadata and cover art. Run it on your computer with one click and access it from your PC browser or any phone on the same Wi-Fi.
 
 > [!NOTE]
-> **Zero-friction defaults:** The backend runs on local SQLite (`./storage/yt_downloader.db`) out of the box—no Docker required—and bundles an automatic FFmpeg fallback (`imageio-ffmpeg`) if system `ffmpeg` is not installed. Swapping to PostgreSQL later requires only changing `DATABASE_URL`.
+> **Zero-friction setup:** No Docker, Python, or FFmpeg pre-installation required. The app uses local SQLite (`./storage/yt_downloader.db`) and a bundled FFmpeg fallback (`imageio-ffmpeg`) out of the box, while keeping PostgreSQL as a drop-in swap via `DATABASE_URL`.
 
-## Features
+## Quick Start
 
-- **Video & Playlist Inspection** — Supports `youtube.com/watch`, `youtu.be`, Shorts, `music.youtube.com`, and playlists. Single videos expose 4 MP3 tiers (`96 / 128 / 256 / 320 kbps`) and only the exact native MP4 resolutions available (flagged as remux vs. transcode). Playlists load rapidly via `extract_flat` for selective batch conversion, while active/upcoming livestreams are rejected cleanly.
-- **Smart FFmpeg Pipeline** — Uses system `ffmpeg` when available and falls back automatically to bundled `imageio-ffmpeg`. MP3 encodes via `libmp3lame` (mapping out-of-tier bitrates to the closest valid tier). MP4 remuxes native H.264 + AAC streams (`-c:v copy -movflags +faststart`) and transcodes (`libx264` + `aac`) only for VP9/AV1/Opus sources, without ever upscaling. Embeds title, artist/channel, and cover art via `mutagen`.
-- **Async Worker Pool & Live SSE Progress** — Processes conversions through a bounded async worker pool (`MAX_CONCURRENT_JOBS=3`) streaming real-time progress over Server-Sent Events (`/events`) with REST status snapshots, cancellation, and retries. Playlist batches support per-track downloads and on-demand `.zip` archives.
-- **Bounded Disk Cache & Cleanup** — Serves instant cache hits for identical `(video_id, type, matched_quality)` requests within TTL (default `1h`), enforced by configurable disk size/file caps and a periodic cleanup worker.
-- **Personal Queue & Shared History** — Each browser/device keeps its own live queue in `localStorage` (synced across tabs) with automatic dismissal after download, paired with a server-backed, paginated, searchable download history where expired files can be re-queued in one click.
-- **Modern UI & LAN Ready** — Built exclusively with `shadcn/ui` components, Light/Dark/System theme switching, live API + FFmpeg health indicators, and automatic LAN API routing for phones on the same Wi-Fi.
+### Windows
 
-## Getting Started
-
-### One-Click Launch (Recommended)
-
-No pre-installed `pnpm`, `uv`, Python, Docker, or FFmpeg required.
-
-#### Windows
-
-1. Clone this repository (or download and extract the ZIP).
+1. Download this repository (**Code → Download ZIP** and extract it, or `git clone`).
 2. Double-click **`start.bat`**.
+3. Wait for the first-time setup and build to finish — your browser opens automatically once ready.
 
-On first run, `start.bat` (via [`scripts/start.ps1`](scripts/start.ps1)) verifies or installs Node.js LTS (via `winget`), sets up `pnpm` (falling back to `npx pnpm`), installs standalone `uv` (which provisions Python 3.11+ and syncs backend dependencies including `yt-dlp` and bundled FFmpeg), creates `.env` from `.env.example`, builds the optimized web bundle automatically (rebuilding only when source files or `API_PORT` / `NEXT_PUBLIC_API_URL` change), launches both servers in production mode via [`scripts/launcher.mjs`](scripts/launcher.mjs) with a pinned status & URL banner above live logs, and opens the web app automatically.
+### macOS / Linux
+
+1. Ensure **Node.js 20+** is installed (`brew install node` on macOS, or download from [nodejs.org](https://nodejs.org/)).
+2. Run the launcher from the project folder:
+
+```bash
+./start.sh
+```
+
+### Inside the Launcher Window
+
+Once running, the launcher pins a status card at the top of the terminal window with live logs underneath:
+
+- **Status indicators** show when both **Web** and **API** are ready.
+- **On this PC** & **On your phone** display the exact links to open the app.
+- Press **`Ctrl+C`** (or close the window) to stop both servers cleanly.
+- Shortcuts: **`[O]`** reopen browser • **`[L]`** hide/show logs • **`[1]`** All / **`[2]`** Web / **`[3]`** API • **`↑`/`↓`** or **`PgUp`/`PgDn`** scroll logs.
+
+<details>
+<summary><strong>Launcher flags &amp; what happens on first run</strong></summary>
+
+On first run, `start.bat` ([`scripts/start.ps1`](scripts/start.ps1)) and [`start.sh`](start.sh) check or install Node.js (via `winget` on Windows), `pnpm`, and standalone `uv` (which provisions Python 3.11+, `yt-dlp`, and bundled FFmpeg), create `.env` from `.env.example`, build the optimized web app via [`scripts/ensure-web-build.mjs`](scripts/ensure-web-build.mjs), and start both servers in production mode via [`scripts/launcher.mjs`](scripts/launcher.mjs).
+
+Subsequent launches skip the build automatically (starting in under a second) and only rebuild when frontend files or `API_PORT` / `NEXT_PUBLIC_API_URL` change.
+
+**Windows (`start.bat`):**
 
 ```bat
 start.bat -SetupOnly   :: Install tools & dependencies without starting servers
@@ -57,20 +70,39 @@ start.bat -Rebuild     :: Force a fresh production build of the web app
 start.bat -Tui         :: Launch in dev mode with the Turborepo split-pane TUI (pnpm dev)
 ```
 
-Inside the launcher window, use `[1]` All / `[2]` Web / `[3]` API to filter logs, `[L]` to hide or show logs, `[O]` to reopen the browser, `↑`/`↓` or `PgUp`/`PgDn` to scroll, and `Ctrl+C` to stop.
-
-#### macOS / Linux
-
-1. Ensure **Node.js 20+** is installed (`brew install node` on macOS, or download from [nodejs.org](https://nodejs.org/)).
-2. Run the launcher:
+**macOS / Linux (`./start.sh`):**
 
 ```bash
-./start.sh
+./start.sh [--setup-only] [--no-browser] [--dev] [--rebuild] [--tui] [--help]
 ```
 
-Optional flags: `--setup-only`, `--no-browser`, `--dev`, `--rebuild`, `--tui`, `--help`.
+</details>
 
-### Manual Setup (Developers)
+## Features
+
+- **Videos, Shorts & Playlists** — Supports `youtube.com/watch`, `youtu.be`, Shorts, `music.youtube.com`, and playlists. Choose from 4 MP3 tiers (`96 / 128 / 256 / 320 kbps`) or exact native MP4 resolutions (flagged as remux vs. transcode, never upscaled). Playlists load rapidly via `extract_flat` for selective batch downloads and on-demand `.zip` archives; active/upcoming livestreams are rejected cleanly.
+- **Smart FFmpeg Pipeline** — Uses system `ffmpeg` when available and falls back automatically to bundled `imageio-ffmpeg`. Encodes MP3 via `libmp3lame`, remuxes native H.264 + AAC streams (`-c:v copy -movflags +faststart`), transcodes (`libx264` + `aac`) only for VP9/AV1/Opus sources, and embeds title, artist/channel, and cover art via `mutagen`.
+- **Live Progress & Async Worker Pool** — Runs conversions concurrently (`MAX_CONCURRENT_JOBS=3`) with real-time Server-Sent Events (`/events`) progress updates, cancellation, and one-click retries.
+- **Personal Queue & Shared History** — Each browser/device keeps its own live queue in `localStorage` (synced across tabs and auto-dismissed after download), paired with a searchable, paginated history where expired files can be re-queued in one click.
+- **Bounded Disk Cache & Cleanup** — Serves instant cache hits for repeated `(video_id, type, matched_quality)` requests within TTL (default `60` minutes), enforced by configurable disk size/file caps and a background cleanup worker.
+- **Modern UI & LAN Access** — Built with Next.js App Router and `shadcn/ui`, featuring Light/Dark/System themes, live API + FFmpeg health indicators, and automatic LAN routing for phones on the same Wi-Fi.
+
+## Use on Your Phone
+
+Both the web server (`0.0.0.0:3000`) and API (`0.0.0.0:8000`) listen on your local network by default:
+
+1. Start the app with **`start.bat`** or **`./start.sh`**.
+2. Look at the **`On your phone:`** link pinned at the top of the launcher window (e.g. `http://192.168.1.6:3000`).
+3. Open that address on your phone or tablet connected to the **same Wi-Fi** — the web app automatically routes API requests to your PC's LAN address while keeping `localhost` working on the host PC.
+
+> [!TIP]
+> Private RFC 1918 LAN IPs (`192.168.x.x`, `10.x.x.x`, `172.16–31.x.x`) are allowed automatically by FastAPI CORS. Set `LOCAL_IP` in `.env` if you connect over Tailscale or a custom hostname (this also updates the phone URL in the launcher banner). On Windows, ensure your Wi-Fi/Ethernet network profile is set to **Private** and Windows Firewall allows Node.js (`:3000`) and Python (`:8000`).
+
+## For Developers
+
+Built as a **Turborepo + `pnpm`** monorepo with **Next.js (App Router)** + **Tailwind CSS v4** + **shadcn/ui** (`apps/web`), **FastAPI** + **`uv`** + **SQLAlchemy async** + **Alembic** (`apps/api`), and shared TypeScript API contracts (`packages/shared`).
+
+### Manual Dev Setup
 
 If you already have **Node.js 20+**, **pnpm**, and **uv** installed:
 
@@ -82,7 +114,7 @@ If you already have **Node.js 20+**, **pnpm**, and **uv** installed:
 
    *(Windows PowerShell: `Copy-Item .env.example .env`)*
 
-2. **Install workspace and Python dependencies:**
+2. **Install dependencies:**
 
    ```bash
    pnpm install
@@ -95,7 +127,7 @@ If you already have **Node.js 20+**, **pnpm**, and **uv** installed:
    pnpm --filter @yt-downloader/api db:upgrade
    ```
 
-4. **Start both Next.js (`:3000`) and FastAPI (`:8000`):**
+4. **Start both servers with hot reload:**
 
    ```bash
    pnpm dev
@@ -103,12 +135,13 @@ If you already have **Node.js 20+**, **pnpm**, and **uv** installed:
 
    - **Web Workspace:** `http://localhost:3000`
    - **Swagger / OpenAPI Docs:** `http://localhost:8000/docs`
+   - *(Prefer the pinned-header launcher with HMR & auto-reload? Run `start.bat -Dev` or `./start.sh --dev`.)*
 
 ### Common Commands
 
 | Command | Description |
 | --- | --- |
-| `pnpm dev` | Run web (`:3000`) and API (`:8000`) concurrently via Turborepo |
+| `pnpm dev` | Run web (`:3000`) and API (`:8000`) in dev mode via Turborepo TUI |
 | `pnpm build` | Build all workspace packages and apps |
 | `pnpm typecheck` | Type-check TypeScript workspaces and compile-check Python modules |
 | `pnpm lint` | Lint web (`eslint`) and API (`ruff`) |
@@ -116,18 +149,7 @@ If you already have **Node.js 20+**, **pnpm**, and **uv** installed:
 | `pnpm --filter @yt-downloader/api db:upgrade` | Apply Alembic migrations to `DATABASE_URL` |
 | `pnpm db:up` / `pnpm db:down` / `pnpm db:logs` | Manage the optional local PostgreSQL 17 Docker container |
 
-## LAN & Phone Access
-
-Both Next.js (`0.0.0.0:3000`) and FastAPI (`0.0.0.0:8000`) bind to all network interfaces by default:
-
-1. Start the app (`start.bat` or `./start.sh` prints your LAN URL automatically).
-2. Open `http://<your-pc-ip>:3000` on your phone or another device on the same Wi-Fi/LAN.
-3. The web app automatically routes API requests to `http://<your-pc-ip>:8000` while keeping `localhost` working on the host PC.
-
-> [!TIP]
-> Local non-internal IPv4 addresses are auto-detected by Next.js `allowedDevOrigins`, and private RFC 1918 LAN IPs (`192.168.x.x`, `10.x.x.x`, `172.16–31.x.x`) are allowed automatically by FastAPI CORS. Set `LOCAL_IP` or `ALLOWED_DEV_ORIGINS` in `.env` if you use Tailscale, custom hostnames, or `.local` addresses. On Windows, ensure your Wi-Fi/Ethernet profile is set to **Private** and Windows Firewall permits Node.js (`:3000`) and Python (`:8000`).
-
-## Architecture
+### Project Structure
 
 ```text
 personal-yt-downloader/
@@ -142,7 +164,7 @@ personal-yt-downloader/
 │   └── start.ps1            # Windows PowerShell 5.1 bootstrap & launcher
 ├── docs/assets/             # Brand SVG assets (light & dark variants)
 ├── storage/                 # Runtime data (gitignored): SQLite DB, cached media & ZIPs
-├── start.bat / start.sh     # One-click platform launchers
+├── start.bat / start.sh     # One-click platform launchers (production mode by default)
 ├── docker-compose.yml       # Optional PostgreSQL 17 service
 └── .env.example             # Root environment template shared by web & api
 ```
@@ -172,12 +194,12 @@ The root `.env` (and optional `.env.local` overrides) is loaded directly by both
 | Variable | Default | Description |
 | --- | --- | --- |
 | `DATABASE_URL` | `sqlite+aiosqlite:///./storage/yt_downloader.db` | Async SQLAlchemy connection string (SQLite or `postgresql+asyncpg://...`) |
-| `API_HOST` / `API_PORT` | `0.0.0.0` / `8000` | FastAPI bind host and port |
+| `API_HOST` / `API_PORT` | `0.0.0.0` / `8000` | FastAPI bind host and port (changing `API_PORT` triggers an automatic web rebuild on next `start.bat` / `./start.sh` run) |
 | `WEB_PORT` | `3000` | Next.js server port and default localhost/LAN CORS port |
-| `LOCAL_IP` | *(auto-detected)* | Optional LAN IP or hostname added to Next.js `allowedDevOrigins` and FastAPI CORS |
-| `ALLOWED_DEV_ORIGINS` | *(empty)* | Extra comma-separated hostnames/IPs (e.g. Tailscale or `*.local`) for Next.js HMR |
+| `LOCAL_IP` | *(auto-detected)* | Optional LAN IP or hostname added to FastAPI CORS, Next.js dev origins, and the launcher's phone URL |
+| `ALLOWED_DEV_ORIGINS` | *(empty)* | Extra comma-separated hostnames/IPs (e.g. Tailscale or `*.local`) for Next.js HMR in dev mode (`-Dev` / `pnpm dev`) |
 | `CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Explicit comma-separated allowed CORS origins |
-| `NEXT_PUBLIC_API_URL` | `http://localhost:<API_PORT>` | Optional API base URL override (auto-rewrites `localhost` to LAN host on remote devices) |
+| `NEXT_PUBLIC_API_URL` | `http://localhost:<API_PORT>` | Optional API base URL override (auto-rewrites `localhost` to LAN host on remote devices; triggers an automatic web rebuild when changed) |
 | `STORAGE_DIR` | `./storage` | Directory for cached media, temp workspace, ZIP archives, and default SQLite DB |
 | `FILE_TTL_MINUTES` | `60` | Minutes before cached media files expire and become eligible for cleanup (supports decimals; legacy `FILE_TTL_HOURS` still accepted as fallback) |
 | `INFO_CACHE_TTL_MINUTES` | `30` | Minutes to cache `/api/v1/info` metadata lookups |
@@ -229,7 +251,7 @@ curl -X POST http://localhost:8000/api/v1/downloads \
 <details>
 <summary><strong>YouTube returns sign-in, age-restriction, or bot-check errors</strong></summary>
 
-Set `YTDLP_COOKIES_FILE=./cookies.txt` (Netscape format) or `YTDLP_COOKIES_FROM_BROWSER=chrome` in `.env`, then restart the backend. Keeping `yt-dlp` updated (`cd apps/api && uv lock --upgrade-package yt-dlp && uv sync`) also resolves most extraction breakages.
+Set `YTDLP_COOKIES_FILE=./cookies.txt` (Netscape format) or `YTDLP_COOKIES_FROM_BROWSER=chrome` in `.env`, then restart the app. Keeping `yt-dlp` updated (`cd apps/api && uv lock --upgrade-package yt-dlp && uv sync`) also resolves most extraction breakages.
 
 </details>
 
@@ -238,7 +260,14 @@ Set `YTDLP_COOKIES_FILE=./cookies.txt` (Netscape format) or `YTDLP_COOKIES_FROM_
 
 1. Verify both devices are on the same local network.
 2. On Windows, switch your network profile to **Private** and allow inbound connections for Node.js (`:3000`) and Python (`:8000`) in Windows Defender Firewall.
-3. If accessing over Tailscale or a custom hostname, add the address to `LOCAL_IP` or `ALLOWED_DEV_ORIGINS` in `.env`.
+3. If accessing over Tailscale or a custom hostname, add the address to `LOCAL_IP` (and `ALLOWED_DEV_ORIGINS` if running in dev mode) in `.env`.
+
+</details>
+
+<details>
+<summary><strong>Web UI looks outdated after updating, or first-time build fails</strong></summary>
+
+The first production build requires an internet connection (to install dependencies and fetch web fonts); subsequent launches work offline. To force a clean rebuild of the frontend at any time, run `start.bat -Rebuild` (Windows) or `./start.sh --rebuild` (macOS/Linux).
 
 </details>
 
