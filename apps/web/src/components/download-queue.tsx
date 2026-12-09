@@ -18,6 +18,7 @@ import {
   Loader2,
   Music,
   RotateCcw,
+  TimerOff,
   Video,
   X,
   Zap,
@@ -34,8 +35,10 @@ import { isTerminalBatchStatus, isTerminalJobStatus, resolveFileUrl } from "@/li
 import {
   formatEta,
   formatQualityDisplay,
+  formatRemainingTtl,
   formatStageLabel,
 } from "@/lib/format";
+import { useNow } from "@/lib/hooks";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -56,14 +59,15 @@ interface DownloadQueueProps {
   jobs: JobResponse[];
   batches: BatchResponse[];
   busyJobIds: Set<string>;
+  busyBatchIds: Set<string>;
   downloadedJobAt: Map<string, number>;
   downloadedBatchAt: Map<string, number>;
   batchDownloadedTrackIds: Map<string, Set<string>>;
   isInitialLoading: boolean;
   onCancelJob: (jobId: string) => void;
   onRetryJob: (jobId: string) => void;
-  onMarkJobDownloaded: (jobId: string, batchId?: string | null) => void;
-  onMarkBatchDownloaded: (batchId: string) => void;
+  onDownloadJob: (job: JobResponse, batchId?: string | null) => void;
+  onDownloadBatchZip: (batch: BatchResponse) => void;
   onDismissJob: (jobId: string) => void;
   onDismissBatch: (batchId: string) => void;
   onClearFinished: () => void;
@@ -188,21 +192,23 @@ function BatchStatusBadge({ status }: { status: BatchStatus }) {
 
 function JobRow({
   job,
+  nowMs,
   isBusy,
   isDownloaded = false,
   compact = false,
   onCancel,
   onRetry,
-  onMarkDownloaded,
+  onDownload,
   onDismiss,
 }: {
   job: JobResponse;
+  nowMs: number | null;
   isBusy: boolean;
   isDownloaded?: boolean;
   compact?: boolean;
   onCancel: (jobId: string) => void;
   onRetry: (jobId: string) => void;
-  onMarkDownloaded: () => void;
+  onDownload: () => void;
   onDismiss?: () => void;
 }) {
   const progress = clampProgress(job.progress);
@@ -211,10 +217,23 @@ function JobRow({
     job.matched_quality,
   );
   const downloadHref = resolveFileUrl(job.download_url);
+  const ttl =
+    nowMs != null ? formatRemainingTtl(job.expires_at, nowMs) : null;
+  const isExpiredCompleted =
+    job.status === "completed" &&
+    (!job.file_available || Boolean(ttl?.expired));
+  const canDownload =
+    job.file_available && Boolean(downloadHref) && !isExpiredCompleted;
+  const canRequeue =
+    isExpiredCompleted ||
+    job.status === "failed" ||
+    job.status === "cancelled";
   const isActive = !isTerminalJobStatus(job.status);
   const speedText = formatSpeed(job.speed_bps);
   const etaText = formatEta(job.eta_seconds);
-  const stageText = formatStageLabel(job.stage, job.status);
+  const stageText = isExpiredCompleted
+    ? "File expired or cleared from cache"
+    : formatStageLabel(job.stage, job.status);
 
   return (
     <div
@@ -307,7 +326,17 @@ function JobRow({
                 </Badge>
               ) : null}
 
-              <JobStatusBadge status={job.status} />
+              {isExpiredCompleted ? (
+                <Badge
+                  variant="secondary"
+                  className="gap-1 text-muted-foreground"
+                >
+                  <TimerOff aria-hidden="true" className="size-3" />
+                  Expired
+                </Badge>
+              ) : (
+                <JobStatusBadge status={job.status} />
+              )}
 
               {isDownloaded ? (
                 <Tooltip>
@@ -339,26 +368,24 @@ function JobRow({
 
         {/* Row action controls */}
         <div className="flex shrink-0 items-center gap-1.5 self-end sm:self-center">
-          {job.file_available && downloadHref ? (
+          {canDownload ? (
             <Button
+              type="button"
               variant={isDownloaded ? "outline" : "default"}
               size={compact ? "xs" : "sm"}
-              asChild
+              disabled={isBusy}
+              onClick={onDownload}
+              aria-label={`${isDownloaded ? "Download again" : "Download"} ${job.title}`}
               className="gap-1.5"
             >
-              <a
-                href={downloadHref}
-                download={job.file_name || undefined}
-                onClick={onMarkDownloaded}
-                aria-label={`${isDownloaded ? "Download again" : "Download"} ${job.title}`}
-              >
-                {isDownloaded ? (
-                  <Check aria-hidden="true" className="size-3.5" />
-                ) : (
-                  <Download aria-hidden="true" className="size-3.5" />
-                )}
-                {isDownloaded ? "Downloaded" : "Download"}
-              </a>
+              {isBusy ? (
+                <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+              ) : isDownloaded ? (
+                <Check aria-hidden="true" className="size-3.5" />
+              ) : (
+                <Download aria-hidden="true" className="size-3.5" />
+              )}
+              {isDownloaded ? "Downloaded" : "Download"}
             </Button>
           ) : null}
 
@@ -381,14 +408,14 @@ function JobRow({
             </Button>
           ) : null}
 
-          {job.status === "failed" || job.status === "cancelled" ? (
+          {canRequeue ? (
             <Button
               type="button"
               variant="outline"
               size={compact ? "xs" : "sm"}
               disabled={isBusy}
               onClick={() => onRetry(job.id)}
-              aria-label={`Retry ${job.title}`}
+              aria-label={`${isExpiredCompleted ? "Re-queue" : "Retry"} ${job.title}`}
               className="gap-1"
             >
               {isBusy ? (
@@ -396,7 +423,7 @@ function JobRow({
               ) : (
                 <RotateCcw aria-hidden="true" className="size-3.5" />
               )}
-              Retry
+              {isExpiredCompleted ? "Re-queue" : "Retry"}
             </Button>
           ) : null}
 
@@ -460,23 +487,27 @@ function JobRow({
 
 function BatchCard({
   batch,
+  nowMs,
   busyJobIds,
+  isZipBusy,
   isDownloaded,
   downloadedTrackIds,
   onCancelJob,
   onRetryJob,
-  onMarkJobDownloaded,
-  onMarkBatchDownloaded,
+  onDownloadJob,
+  onDownloadBatchZip,
   onDismissBatch,
 }: {
   batch: BatchResponse;
+  nowMs: number | null;
   busyJobIds: Set<string>;
+  isZipBusy: boolean;
   isDownloaded: boolean;
   downloadedTrackIds: Set<string>;
   onCancelJob: (jobId: string) => void;
   onRetryJob: (jobId: string) => void;
-  onMarkJobDownloaded: (jobId: string) => void;
-  onMarkBatchDownloaded: () => void;
+  onDownloadJob: (job: JobResponse) => void;
+  onDownloadBatchZip: () => void;
   onDismissBatch: () => void;
 }) {
   const [open, setOpen] = React.useState(
@@ -488,6 +519,18 @@ function BatchCard({
     isTerminalBatchStatus(batch.status) &&
     (batch.jobs.length === 0 ||
       batch.jobs.every((job) => isTerminalJobStatus(job.status)));
+  const availableTrackCount = batch.jobs.filter((job) => {
+    if (job.status !== "completed" || !job.file_available) return false;
+    const ttl =
+      nowMs != null ? formatRemainingTtl(job.expires_at, nowMs) : null;
+    return !ttl?.expired;
+  }).length;
+  const expiredTrackCount = Math.max(
+    0,
+    batch.completed_items - availableTrackCount,
+  );
+  const effectiveZipReady =
+    batch.zip_ready && Boolean(zipHref) && availableTrackCount > 0;
 
   return (
     <Card>
@@ -539,6 +582,9 @@ function BatchCard({
               <span>
                 {batch.completed_items} / {batch.total_items} completed
               </span>
+              {isBatchFinished && expiredTrackCount > 0 ? (
+                <span>{expiredTrackCount} expired</span>
+              ) : null}
               {batch.failed_items > 0 ? (
                 <span className="text-destructive">
                   {batch.failed_items} failed
@@ -551,26 +597,24 @@ function BatchCard({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            {batch.zip_ready && zipHref ? (
+            {effectiveZipReady ? (
               <Button
+                type="button"
                 variant={isDownloaded ? "outline" : "default"}
                 size="sm"
-                asChild
+                disabled={isZipBusy}
+                onClick={onDownloadBatchZip}
+                aria-label={`${isDownloaded ? "Download ZIP again for" : "Download all tracks in"} ${batch.title}`}
                 className="gap-1.5"
               >
-                <a
-                  href={zipHref}
-                  download
-                  onClick={onMarkBatchDownloaded}
-                  aria-label={`${isDownloaded ? "Download ZIP again for" : "Download all tracks in"} ${batch.title}`}
-                >
-                  {isDownloaded ? (
-                    <Check aria-hidden="true" className="size-3.5" />
-                  ) : (
-                    <Archive aria-hidden="true" className="size-3.5" />
-                  )}
-                  {isDownloaded ? "ZIP Downloaded" : "Download All as ZIP"}
-                </a>
+                {isZipBusy ? (
+                  <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+                ) : isDownloaded ? (
+                  <Check aria-hidden="true" className="size-3.5" />
+                ) : (
+                  <Archive aria-hidden="true" className="size-3.5" />
+                )}
+                {isDownloaded ? "ZIP Downloaded" : "Download All as ZIP"}
               </Button>
             ) : (
               <Tooltip>
@@ -591,7 +635,9 @@ function BatchCard({
                 <TooltipContent side="top">
                   {batch.status === "failed" || batch.status === "cancelled"
                     ? "ZIP archive is unavailable because no tracks completed."
-                    : "ZIP bundle will unlock automatically once all tracks finish."}
+                    : isBatchFinished && batch.completed_items > 0
+                      ? "Cached files have expired. Re-queue tracks below to download again."
+                      : "ZIP bundle will unlock automatically once all tracks finish."}
                 </TooltipContent>
               </Tooltip>
             )}
@@ -651,12 +697,13 @@ function BatchCard({
                 <JobRow
                   key={job.id}
                   job={job}
+                  nowMs={nowMs}
                   compact
                   isBusy={busyJobIds.has(job.id)}
                   isDownloaded={isDownloaded || downloadedTrackIds.has(job.id)}
                   onCancel={onCancelJob}
                   onRetry={onRetryJob}
-                  onMarkDownloaded={() => onMarkJobDownloaded(job.id)}
+                  onDownload={() => onDownloadJob(job)}
                 />
               ))}
             </div>
@@ -671,18 +718,20 @@ export function DownloadQueue({
   jobs,
   batches,
   busyJobIds,
+  busyBatchIds,
   downloadedJobAt,
   downloadedBatchAt,
   batchDownloadedTrackIds,
   isInitialLoading,
   onCancelJob,
   onRetryJob,
-  onMarkJobDownloaded,
-  onMarkBatchDownloaded,
+  onDownloadJob,
+  onDownloadBatchZip,
   onDismissJob,
   onDismissBatch,
   onClearFinished,
 }: DownloadQueueProps) {
+  const nowMs = useNow();
   const activeSingleCount = jobs.filter(
     (j) => !isTerminalJobStatus(j.status),
   ).length;
@@ -772,17 +821,17 @@ export function DownloadQueue({
             <BatchCard
               key={batch.id}
               batch={batch}
+              nowMs={nowMs}
               busyJobIds={busyJobIds}
+              isZipBusy={busyBatchIds.has(batch.id)}
               isDownloaded={downloadedBatchAt.has(batch.id)}
               downloadedTrackIds={
                 batchDownloadedTrackIds.get(batch.id) ?? new Set<string>()
               }
               onCancelJob={onCancelJob}
               onRetryJob={onRetryJob}
-              onMarkJobDownloaded={(jobId) =>
-                onMarkJobDownloaded(jobId, batch.id)
-              }
-              onMarkBatchDownloaded={() => onMarkBatchDownloaded(batch.id)}
+              onDownloadJob={(job) => onDownloadJob(job, batch.id)}
+              onDownloadBatchZip={() => onDownloadBatchZip(batch)}
               onDismissBatch={() => onDismissBatch(batch.id)}
             />
           ))}
@@ -794,11 +843,12 @@ export function DownloadQueue({
                   <JobRow
                     key={job.id}
                     job={job}
+                    nowMs={nowMs}
                     isBusy={busyJobIds.has(job.id)}
                     isDownloaded={downloadedJobAt.has(job.id)}
                     onCancel={onCancelJob}
                     onRetry={onRetryJob}
-                    onMarkDownloaded={() => onMarkJobDownloaded(job.id, null)}
+                    onDownload={() => onDownloadJob(job, null)}
                     onDismiss={() => onDismissJob(job.id)}
                   />
                 ))}

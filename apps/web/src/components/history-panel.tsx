@@ -75,6 +75,7 @@ interface HistoryPanelProps {
   onStatusFilterChange: (value: string) => void;
   onOffsetChange: (offset: number) => void;
   onRefresh: () => void;
+  onDownloadJob: (job: JobResponse) => void;
   onRetryJob: (jobId: string) => void;
   onDeleteJob: (jobId: string) => void;
 }
@@ -95,6 +96,7 @@ export function HistoryPanel({
   onStatusFilterChange,
   onOffsetChange,
   onRefresh,
+  onDownloadJob,
   onRetryJob,
   onDeleteJob,
 }: HistoryPanelProps) {
@@ -527,15 +529,23 @@ export function HistoryPanel({
                         {item.file_available &&
                         downloadHref &&
                         !isExpiredCompleted ? (
-                          <Button size="xs" asChild className="gap-1">
-                            <a
-                              href={downloadHref}
-                              download={item.file_name || undefined}
-                              aria-label={`Download ${item.title}`}
-                            >
+                          <Button
+                            type="button"
+                            size="xs"
+                            disabled={isBusy}
+                            onClick={() => onDownloadJob(item)}
+                            aria-label={`Download ${item.title}`}
+                            className="gap-1"
+                          >
+                            {isBusy ? (
+                              <Loader2
+                                aria-hidden="true"
+                                className="size-3 animate-spin"
+                              />
+                            ) : (
                               <Download aria-hidden="true" className="size-3" />
-                              Download
-                            </a>
+                            )}
+                            Download
                           </Button>
                         ) : null}
 
