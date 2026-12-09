@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { API_BASE, getApiBase, type HealthResponse } from "@/lib/api";
 import { useIsClient } from "@/lib/hooks";
+import { BrandLogo } from "@/components/brand-logo";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -93,32 +94,12 @@ export function Header({
     <header className="sticky top-0 z-30 border-b border-border bg-surface-chrome/90 backdrop-blur-sm">
       <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
         <div className="flex min-w-0 items-center gap-3">
-          <div className="flex items-center gap-2.5">
-            <span
-              aria-hidden="true"
-              className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-xs"
-            >
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                className="size-4.5"
-                aria-hidden="true"
-              >
-                <path
-                  d="M6.5 5.25 18.25 12 6.5 18.75V5.25Z"
-                  fill="currentColor"
-                />
-              </svg>
-            </span>
-            <span className="truncate text-sm font-semibold tracking-tight text-foreground">
-              YT Studio
-            </span>
-          </div>
+          <BrandLogo />
           <Separator
             orientation="vertical"
-            className="hidden h-4 sm:inline-block"
+            className="hidden h-4 md:inline-block"
           />
-          <span className="hidden truncate text-xs text-muted-foreground sm:inline">
+          <span className="hidden truncate text-xs text-muted-foreground md:inline">
             MP3 &amp; MP4 Media Workbench
           </span>
         </div>

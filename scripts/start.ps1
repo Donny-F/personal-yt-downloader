@@ -10,7 +10,7 @@ $ErrorActionPreference = "Continue"
 
 if ($Help) {
     Write-Host ""
-    Write-Host "YT Studio Launcher (Windows)" -ForegroundColor Cyan
+    Write-Host "Personal YT Downloader Launcher (Windows)" -ForegroundColor Cyan
     Write-Host "Usage:"
     Write-Host "  start.bat [-SetupOnly] [-NoBrowser] [-NoPause] [-Help]"
     Write-Host ""
@@ -300,7 +300,7 @@ while ((Get-Date) -lt `$deadline) {
 
 Write-Host ""
 Write-Host "==================================================" -ForegroundColor Cyan
-Write-Host "  YT Studio - One-Click Setup & Launcher" -ForegroundColor Cyan
+Write-Host "  Personal YT Downloader - One-Click Setup & Launcher" -ForegroundColor Cyan
 Write-Host "==================================================" -ForegroundColor Cyan
 
 # Ensure common user tool directories are visible in PATH from the start
@@ -458,16 +458,16 @@ if ($SetupOnly) {
     Write-Host ""
     Write-Host "==================================================" -ForegroundColor Green
     Write-Host "  Setup complete! All tools and dependencies are ready." -ForegroundColor Green
-    Write-Host "  Run start.bat anytime to launch YT Studio." -ForegroundColor Green
+    Write-Host "  Run start.bat anytime to launch Personal YT Downloader." -ForegroundColor Green
     Write-Host "==================================================" -ForegroundColor Green
     Write-Host ""
     exit 0
 }
 
 # ------------------------------------------------------------------
-# [5/5] Launch YT Studio
+# [5/5] Launch Personal YT Downloader
 # ------------------------------------------------------------------
-Write-Step "[5/5] Launching YT Studio..."
+Write-Step "[5/5] Launching Personal YT Downloader..."
 
 $lanIp = Get-LocalLanIPv4
 $webPort = Get-ConfiguredPort -Key "WEB_PORT" -DefaultPort 3000
@@ -475,7 +475,7 @@ $apiPort = Get-ConfiguredPort -Key "API_PORT" -DefaultPort 8000
 
 Write-Host ""
 Write-Host "==================================================" -ForegroundColor Green
-Write-Host "  YT Studio is starting..." -ForegroundColor Green
+Write-Host "  Personal YT Downloader is starting..." -ForegroundColor Green
 Write-Host "--------------------------------------------------" -ForegroundColor DarkGray
 Write-Host "  On this PC:    http://localhost:${webPort}" -ForegroundColor White
 if (-not [string]::IsNullOrWhiteSpace($lanIp)) {

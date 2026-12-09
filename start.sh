@@ -6,7 +6,7 @@ NO_BROWSER=0
 
 print_usage() {
   cat <<'EOF'
-YT Studio Launcher (macOS / Linux)
+Personal YT Downloader Launcher (macOS / Linux)
 
 Usage:
   ./start.sh [--setup-only] [--no-browser] [--help]
@@ -261,7 +261,7 @@ start_browser_watcher() {
 
 echo ""
 echo "=================================================="
-echo "  YT Studio - One-Click Setup & Launcher"
+echo "  Personal YT Downloader - One-Click Setup & Launcher"
 echo "=================================================="
 
 refresh_path
@@ -273,7 +273,7 @@ echo ""
 echo "[1/5] Checking Node.js & pnpm..."
 
 if ! command -v node >/dev/null 2>&1; then
-  echo "  [ERROR] Node.js is required to run YT Studio." >&2
+  echo "  [ERROR] Node.js is required to run Personal YT Downloader." >&2
   echo "  Install Node.js (LTS) using one of these options:" >&2
   echo "    - macOS (Homebrew): brew install node" >&2
   echo "    - macOS / Linux:    https://nodejs.org/" >&2
@@ -368,17 +368,17 @@ if [ "$SETUP_ONLY" -eq 1 ]; then
   echo ""
   echo "=================================================="
   echo "  Setup complete! All tools and dependencies are ready."
-  echo "  Run ./start.sh anytime to launch YT Studio."
+  echo "  Run ./start.sh anytime to launch Personal YT Downloader."
   echo "=================================================="
   echo ""
   exit 0
 fi
 
 # ------------------------------------------------------------------
-# [5/5] Launch YT Studio
+# [5/5] Launch Personal YT Downloader
 # ------------------------------------------------------------------
 echo ""
-echo "[5/5] Launching YT Studio..."
+echo "[5/5] Launching Personal YT Downloader..."
 
 LAN_IP="$(detect_lan_ip)"
 RESOLVED_WEB_PORT="$(get_configured_port WEB_PORT 3000)"
@@ -386,7 +386,7 @@ RESOLVED_API_PORT="$(get_configured_port API_PORT 8000)"
 
 echo ""
 echo "=================================================="
-echo "  YT Studio is starting..."
+echo "  Personal YT Downloader is starting..."
 echo "--------------------------------------------------"
 echo "  On this PC:    http://localhost:${RESOLVED_WEB_PORT}"
 if [ -n "$LAN_IP" ]; then

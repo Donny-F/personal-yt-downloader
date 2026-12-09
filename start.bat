@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions
 
-title YT Studio
+title Personal YT Downloader
 
 set "NO_PAUSE=0"
 for %%A in (%*) do (
@@ -14,7 +14,7 @@ set "EXIT_CODE=%ERRORLEVEL%"
 
 if not "%EXIT_CODE%"=="0" (
     echo.
-    echo [YT Studio] Startup exited with code %EXIT_CODE%.
+    echo [Personal YT Downloader] Startup exited with code %EXIT_CODE%.
     echo Check the error message above, resolve the issue, and run start.bat again.
     if "%NO_PAUSE%"=="0" (
         echo.
