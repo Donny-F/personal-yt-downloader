@@ -233,7 +233,7 @@ export async function retryJob(jobId: string): Promise<JobResponse> {
 export function subscribeJobEvents(
   jobId: string,
   onJob: (job: JobResponse) => void,
-  onError?: () => void,
+  onError?: (permanentlyClosed: boolean) => void,
 ): () => void {
   if (typeof window === "undefined" || typeof EventSource === "undefined") {
     return () => {};
@@ -265,7 +265,11 @@ export function subscribeJobEvents(
   source.addEventListener("job", handleJobEvent as EventListener);
   source.onerror = () => {
     if (closed) return;
-    onError?.();
+    const permanentlyClosed = source.readyState === EventSource.CLOSED;
+    if (permanentlyClosed) {
+      cleanup();
+    }
+    onError?.(permanentlyClosed);
   };
 
   return cleanup;
@@ -316,7 +320,7 @@ export async function retryFailedBatchJobs(
 export function subscribeBatchEvents(
   batchId: string,
   onBatch: (batch: BatchResponse) => void,
-  onError?: () => void,
+  onError?: (permanentlyClosed: boolean) => void,
 ): () => void {
   if (typeof window === "undefined" || typeof EventSource === "undefined") {
     return () => {};
@@ -351,7 +355,11 @@ export function subscribeBatchEvents(
   source.addEventListener("batch", handleBatchEvent as EventListener);
   source.onerror = () => {
     if (closed) return;
-    onError?.();
+    const permanentlyClosed = source.readyState === EventSource.CLOSED;
+    if (permanentlyClosed) {
+      cleanup();
+    }
+    onError?.(permanentlyClosed);
   };
 
   return cleanup;
@@ -400,17 +408,19 @@ export function resolveFileUrl(path: string | null): string | null {
 
 export function triggerBrowserDownload(
   href: string,
-  filename?: string | null,
+  _filename?: string | null,
 ): void {
   if (typeof document === "undefined") return;
-  const anchor = document.createElement("a");
-  anchor.href = href;
-  if (filename) {
-    anchor.download = filename;
-  }
-  anchor.rel = "noopener";
-  anchor.style.display = "none";
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
+  void _filename;
+  // Trigger cross-origin attachment downloads inside an isolated hidden iframe
+  // instead of a top-level <a> navigation so browsers do not abort active SSE streams.
+  const iframe = document.createElement("iframe");
+  iframe.style.display = "none";
+  iframe.tabIndex = -1;
+  iframe.setAttribute("aria-hidden", "true");
+  iframe.src = href;
+  document.body.appendChild(iframe);
+  window.setTimeout(() => {
+    iframe.remove();
+  }, 60_000);
 }

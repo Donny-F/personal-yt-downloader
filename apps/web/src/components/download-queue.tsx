@@ -13,6 +13,7 @@ import {
   Clock,
   Download,
   Film,
+  Info,
   Layers,
   ListVideo,
   Loader2,
@@ -51,8 +52,10 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
 import {
   Tooltip,
   TooltipContent,
@@ -68,6 +71,8 @@ interface DownloadQueueProps {
   downloadedBatchAt: Map<string, number>;
   batchDownloadedTrackIds: Map<string, Set<string>>;
   isInitialLoading: boolean;
+  autoDownload: boolean;
+  onAutoDownloadChange: (enabled: boolean) => void;
   onCancelJob: (jobId: string) => void;
   onRetryJob: (jobId: string) => void;
   onCancelBatch: (batchId: string) => void;
@@ -870,6 +875,8 @@ export function DownloadQueue({
   downloadedBatchAt,
   batchDownloadedTrackIds,
   isInitialLoading,
+  autoDownload,
+  onAutoDownloadChange,
   onCancelJob,
   onRetryJob,
   onCancelBatch,
@@ -881,6 +888,7 @@ export function DownloadQueue({
   onClearFinished,
 }: DownloadQueueProps) {
   const nowMs = useNow();
+  const autoDownloadSwitchId = React.useId();
   const activeSingleCount = jobs.filter(
     (j) => !isTerminalJobStatus(j.status),
   ).length;
@@ -896,7 +904,7 @@ export function DownloadQueue({
 
   return (
     <section className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h2
             id="queue-heading"
@@ -922,18 +930,50 @@ export function DownloadQueue({
           ) : null}
         </div>
 
-        {finishedCount > 0 ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={onClearFinished}
-            className="gap-1.5 text-muted-foreground hover:text-foreground"
-          >
-            <CheckCheck aria-hidden="true" className="size-3.5" />
-            Clear finished
-          </Button>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-1.5">
+            <Switch
+              id={autoDownloadSwitchId}
+              size="sm"
+              checked={autoDownload}
+              onCheckedChange={onAutoDownloadChange}
+            />
+            <Label
+              htmlFor={autoDownloadSwitchId}
+              className="cursor-pointer text-xs font-normal text-muted-foreground"
+            >
+              Auto-download
+            </Label>
+            <InfoTooltip
+              side="top"
+              align="end"
+              content="Automatically start downloading completed files (or playlist ZIPs) as soon as conversion finishes."
+            >
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="About auto-download"
+                className="size-5 text-muted-foreground hover:text-foreground"
+              >
+                <Info aria-hidden="true" className="size-3" />
+              </Button>
+            </InfoTooltip>
+          </div>
+
+          {finishedCount > 0 ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={onClearFinished}
+              className="gap-1.5 text-muted-foreground hover:text-foreground"
+            >
+              <CheckCheck aria-hidden="true" className="size-3.5" />
+              Clear finished
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       {isInitialLoading && !hasItems ? (

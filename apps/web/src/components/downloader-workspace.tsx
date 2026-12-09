@@ -50,6 +50,10 @@ import {
   savePersonalQueue,
   type PersonalQueueState,
 } from "@/lib/personal-queue";
+import {
+  patchUserPreferences,
+  useUserPreferences,
+} from "@/lib/preferences";
 import { formatExpiredReason } from "@/lib/format";
 import { DownloadQueue } from "@/components/download-queue";
 import { Header, type HealthState } from "@/components/header";
@@ -105,6 +109,14 @@ export function DownloaderWorkspace() {
   const [inspectError, setInspectError] = React.useState<string | null>(null);
   const [mediaInfo, setMediaInfo] = React.useState<InfoResponse | null>(null);
   const [isSubmittingJob, setIsSubmittingJob] = React.useState(false);
+
+  // User preferences persisted in localStorage (format, quality, auto-download)
+  const userPreferences = useUserPreferences();
+  const autoDownloadRef = React.useRef(userPreferences.autoDownload);
+
+  React.useEffect(() => {
+    autoDownloadRef.current = userPreferences.autoDownload;
+  }, [userPreferences.autoDownload]);
 
   // Personal browser-scoped live queue state
   const [personalQueue, setPersonalQueue] = React.useState<PersonalQueueState>(
@@ -182,6 +194,7 @@ export function DownloaderWorkspace() {
   const jobStreamsRef = React.useRef<Map<string, () => void>>(new Map());
   const batchStreamsRef = React.useRef<Map<string, () => void>>(new Map());
   const announcedTerminalRef = React.useRef<Set<string>>(new Set());
+  const autoDownloadedRef = React.useRef<Set<string>>(new Set());
   const historyReqIdRef = React.useRef(0);
   const queueJobsRef = React.useRef<JobResponse[]>([]);
   const batchesRef = React.useRef<BatchResponse[]>([]);
@@ -510,56 +523,166 @@ export function DownloaderWorkspace() {
     [updatePersonalQueue],
   );
 
+  const applyJobUpdate = React.useCallback(
+    (updatedJob: JobResponse) => {
+      setQueueJobs((prev) => upsertJobList(prev, updatedJob));
+      setHistoryItems((prev) => {
+        const idx = prev.findIndex((item) => item.id === updatedJob.id);
+        if (idx === -1) return prev;
+        const copy = [...prev];
+        copy[idx] = updatedJob;
+        return copy;
+      });
+
+      if (isTerminalJobStatus(updatedJob.status)) {
+        closeJobStream(updatedJob.id);
+        if (!announcedTerminalRef.current.has(updatedJob.id)) {
+          announcedTerminalRef.current.add(updatedJob.id);
+          if (updatedJob.status === "completed") {
+            const autoHref = resolveFileUrl(updatedJob.download_url);
+            const shouldAutoSave =
+              autoDownloadRef.current &&
+              updatedJob.file_available &&
+              Boolean(autoHref) &&
+              !autoDownloadedRef.current.has(updatedJob.id);
+
+            if (shouldAutoSave && autoHref) {
+              autoDownloadedRef.current.add(updatedJob.id);
+              updatePersonalQueue((prev) =>
+                markJobDownloaded(prev, updatedJob.id),
+              );
+              triggerBrowserDownload(autoHref, updatedJob.file_name);
+            }
+
+            toast.success(`Ready: ${updatedJob.title}`, {
+              description: shouldAutoSave
+                ? `${updatedJob.media_type.toUpperCase()} · ${
+                    updatedJob.matched_quality || updatedJob.requested_quality
+                  } · Saving automatically...`
+                : `${updatedJob.media_type.toUpperCase()} · ${
+                    updatedJob.matched_quality || updatedJob.requested_quality
+                  }`,
+            });
+            announce(`Download completed for ${updatedJob.title}`);
+          } else if (updatedJob.status === "failed") {
+            toast.error(`Failed: ${updatedJob.title}`, {
+              description: updatedJob.error_message || "Conversion failed.",
+            });
+            announce(`Download failed for ${updatedJob.title}`);
+          } else if (updatedJob.status === "cancelled") {
+            announce(`Download cancelled for ${updatedJob.title}`);
+          }
+          triggerHistoryRefresh(false);
+          if (updatedJob.status === "completed") {
+            void syncCompletedQueueItems({ excludeJobId: updatedJob.id });
+          }
+        }
+      }
+    },
+    [
+      announce,
+      closeJobStream,
+      syncCompletedQueueItems,
+      triggerHistoryRefresh,
+      updatePersonalQueue,
+    ],
+  );
+
+  const applyBatchUpdate = React.useCallback(
+    (updatedBatch: BatchResponse) => {
+      setBatches((prev) => upsertBatchList(prev, updatedBatch));
+
+      const allItemsTerminal =
+        updatedBatch.jobs.length > 0 &&
+        updatedBatch.jobs.every((item) => isTerminalJobStatus(item.status));
+
+      if (isTerminalBatchStatus(updatedBatch.status) && allItemsTerminal) {
+        closeBatchStream(updatedBatch.id);
+        const key = `batch:${updatedBatch.id}`;
+        if (!announcedTerminalRef.current.has(key)) {
+          announcedTerminalRef.current.add(key);
+          if (
+            updatedBatch.status === "completed" ||
+            updatedBatch.status === "partial_failed"
+          ) {
+            const zipHref = resolveFileUrl(updatedBatch.zip_download_url);
+            const shouldAutoSaveZip =
+              autoDownloadRef.current &&
+              updatedBatch.zip_ready &&
+              Boolean(zipHref) &&
+              !autoDownloadedRef.current.has(key);
+
+            if (shouldAutoSaveZip && zipHref) {
+              autoDownloadedRef.current.add(key);
+              updatePersonalQueue((prev) =>
+                markBatchDownloaded(prev, updatedBatch.id),
+              );
+              triggerBrowserDownload(zipHref);
+            }
+
+            if (updatedBatch.status === "completed") {
+              toast.success(`Batch ready: ${updatedBatch.title}`, {
+                description: shouldAutoSaveZip
+                  ? `${updatedBatch.completed_items} tracks packaged into ZIP · Saving automatically...`
+                  : updatedBatch.zip_ready
+                    ? `${updatedBatch.completed_items} tracks packaged into ZIP.`
+                    : `${updatedBatch.completed_items} tracks completed.`,
+              });
+              announce(`Batch download completed for ${updatedBatch.title}`);
+            } else {
+              toast.warning(
+                `Batch finished with issues: ${updatedBatch.title}`,
+                {
+                  description: shouldAutoSaveZip
+                    ? `${updatedBatch.completed_items} completed, ${updatedBatch.failed_items} failed · Saving ZIP automatically...`
+                    : `${updatedBatch.completed_items} completed, ${updatedBatch.failed_items} failed.`,
+                },
+              );
+              announce(
+                `Batch finished with ${updatedBatch.failed_items} failed items`,
+              );
+            }
+          } else if (updatedBatch.status === "failed") {
+            toast.error(`Batch failed: ${updatedBatch.title}`);
+            announce(`Batch failed for ${updatedBatch.title}`);
+          }
+          triggerHistoryRefresh(false);
+          void syncCompletedQueueItems({ excludeBatchId: updatedBatch.id });
+        }
+      }
+    },
+    [
+      announce,
+      closeBatchStream,
+      syncCompletedQueueItems,
+      triggerHistoryRefresh,
+      updatePersonalQueue,
+    ],
+  );
+
   const ensureJobSubscription = React.useCallback(
     (jobId: string) => {
       if (jobStreamsRef.current.has(jobId)) return;
 
       const unsubscribe = subscribeJobEvents(
         jobId,
-        (updatedJob) => {
-          setQueueJobs((prev) => upsertJobList(prev, updatedJob));
-          setHistoryItems((prev) => {
-            const idx = prev.findIndex((item) => item.id === updatedJob.id);
-            if (idx === -1) return prev;
-            const copy = [...prev];
-            copy[idx] = updatedJob;
-            return copy;
-          });
-
-          if (isTerminalJobStatus(updatedJob.status)) {
-            jobStreamsRef.current.delete(jobId);
-            if (!announcedTerminalRef.current.has(updatedJob.id)) {
-              announcedTerminalRef.current.add(updatedJob.id);
-              if (updatedJob.status === "completed") {
-                toast.success(`Ready: ${updatedJob.title}`, {
-                  description: `${updatedJob.media_type.toUpperCase()} · ${
-                    updatedJob.matched_quality || updatedJob.requested_quality
-                  }`,
-                });
-                announce(`Download completed for ${updatedJob.title}`);
-              } else if (updatedJob.status === "failed") {
-                toast.error(`Failed: ${updatedJob.title}`, {
-                  description: updatedJob.error_message || "Conversion failed.",
-                });
-                announce(`Download failed for ${updatedJob.title}`);
-              } else if (updatedJob.status === "cancelled") {
-                announce(`Download cancelled for ${updatedJob.title}`);
-              }
-              triggerHistoryRefresh(false);
-              if (updatedJob.status === "completed") {
-                void syncCompletedQueueItems({ excludeJobId: updatedJob.id });
-              }
-            }
-          }
-        },
-        () => {
-          // EventSource reconnects automatically for transient drops; no toast spam.
+        applyJobUpdate,
+        (permanentlyClosed) => {
+          if (!permanentlyClosed) return;
+          jobStreamsRef.current.delete(jobId);
+          void getJob(jobId)
+            .then((fresh) => {
+              applyJobUpdate(fresh);
+            })
+            .catch(() => {
+              // Periodic active-queue reconciliation will retry if still active
+            });
         },
       );
 
       jobStreamsRef.current.set(jobId, unsubscribe);
     },
-    [announce, syncCompletedQueueItems, triggerHistoryRefresh],
+    [applyJobUpdate],
   );
 
   const ensureBatchSubscription = React.useCallback(
@@ -568,49 +691,23 @@ export function DownloaderWorkspace() {
 
       const unsubscribe = subscribeBatchEvents(
         batchId,
-        (updatedBatch) => {
-          setBatches((prev) => upsertBatchList(prev, updatedBatch));
-
-          const allItemsTerminal =
-            updatedBatch.jobs.length > 0 &&
-            updatedBatch.jobs.every((item) => isTerminalJobStatus(item.status));
-
-          if (isTerminalBatchStatus(updatedBatch.status) && allItemsTerminal) {
-            batchStreamsRef.current.delete(batchId);
-            const key = `batch:${updatedBatch.id}`;
-            if (!announcedTerminalRef.current.has(key)) {
-              announcedTerminalRef.current.add(key);
-              if (updatedBatch.status === "completed") {
-                toast.success(`Batch ready: ${updatedBatch.title}`, {
-                  description: updatedBatch.zip_ready
-                    ? `${updatedBatch.completed_items} tracks packaged into ZIP.`
-                    : `${updatedBatch.completed_items} tracks completed.`,
-                });
-                announce(`Batch download completed for ${updatedBatch.title}`);
-              } else if (updatedBatch.status === "partial_failed") {
-                toast.warning(`Batch finished with issues: ${updatedBatch.title}`, {
-                  description: `${updatedBatch.completed_items} completed, ${updatedBatch.failed_items} failed.`,
-                });
-                announce(
-                  `Batch finished with ${updatedBatch.failed_items} failed items`,
-                );
-              } else if (updatedBatch.status === "failed") {
-                toast.error(`Batch failed: ${updatedBatch.title}`);
-                announce(`Batch failed for ${updatedBatch.title}`);
-              }
-              triggerHistoryRefresh(false);
-              void syncCompletedQueueItems({ excludeBatchId: updatedBatch.id });
-            }
-          }
-        },
-        () => {
-          // Transient SSE reconnects are handled natively by EventSource.
+        applyBatchUpdate,
+        (permanentlyClosed) => {
+          if (!permanentlyClosed) return;
+          batchStreamsRef.current.delete(batchId);
+          void getBatch(batchId)
+            .then((fresh) => {
+              applyBatchUpdate(fresh);
+            })
+            .catch(() => {
+              // Periodic active-queue reconciliation will retry if still active
+            });
         },
       );
 
       batchStreamsRef.current.set(batchId, unsubscribe);
     },
-    [announce, syncCompletedQueueItems, triggerHistoryRefresh],
+    [applyBatchUpdate],
   );
 
   // Hydrate ONLY this browser's personal queue from localStorage on mount.
@@ -729,6 +826,75 @@ export function DownloaderWorkspace() {
       batchStreams.clear();
     };
   }, [ensureBatchSubscription, ensureJobSubscription, updatePersonalQueue]);
+
+  // Safety-net reconciliation while any job/batch is active so dropped SSE streams never leave the UI stuck
+  const hasActiveQueueItems =
+    queueJobs.some((job) => !isTerminalJobStatus(job.status)) ||
+    batches.some(
+      (batch) =>
+        !isTerminalBatchStatus(batch.status) ||
+        batch.jobs.some((job) => !isTerminalJobStatus(job.status)),
+    );
+
+  React.useEffect(() => {
+    if (!hasActiveQueueItems) return;
+    let active = true;
+
+    const reconcileActive = async () => {
+      const activeJobIds = queueJobsRef.current
+        .filter((job) => !isTerminalJobStatus(job.status))
+        .map((job) => job.id);
+      const activeBatchIds = batchesRef.current
+        .filter(
+          (batch) =>
+            !isTerminalBatchStatus(batch.status) ||
+            batch.jobs.some((job) => !isTerminalJobStatus(job.status)),
+        )
+        .map((batch) => batch.id);
+
+      const [jobResults, batchResults] = await Promise.all([
+        Promise.allSettled(activeJobIds.map((id) => getJob(id))),
+        Promise.allSettled(activeBatchIds.map((id) => getBatch(id))),
+      ]);
+      if (!active) return;
+
+      for (const result of jobResults) {
+        if (result.status !== "fulfilled") continue;
+        const fresh = result.value;
+        applyJobUpdate(fresh);
+        if (!isTerminalJobStatus(fresh.status)) {
+          ensureJobSubscription(fresh.id);
+        }
+      }
+
+      for (const result of batchResults) {
+        if (result.status !== "fulfilled") continue;
+        const fresh = result.value;
+        applyBatchUpdate(fresh);
+        const allTerminal =
+          fresh.jobs.length > 0 &&
+          fresh.jobs.every((job) => isTerminalJobStatus(job.status));
+        if (!isTerminalBatchStatus(fresh.status) || !allTerminal) {
+          ensureBatchSubscription(fresh.id);
+        }
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      void reconcileActive();
+    }, 3_000);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [
+    applyBatchUpdate,
+    applyJobUpdate,
+    ensureBatchSubscription,
+    ensureJobSubscription,
+    hasActiveQueueItems,
+  ]);
 
   // Auto-dismiss downloaded items after 2 minutes while staying on the page
   React.useEffect(() => {
@@ -882,8 +1048,21 @@ export function DownloaderWorkspace() {
 
         if (job.cache_hit && job.status === "completed") {
           announcedTerminalRef.current.add(job.id);
+          const autoHref = resolveFileUrl(job.download_url);
+          const shouldAutoSave =
+            autoDownloadRef.current &&
+            job.file_available &&
+            Boolean(autoHref) &&
+            !autoDownloadedRef.current.has(job.id);
+          if (shouldAutoSave && autoHref) {
+            autoDownloadedRef.current.add(job.id);
+            updatePersonalQueue((prev) => markJobDownloaded(prev, job.id));
+            triggerBrowserDownload(autoHref, job.file_name);
+          }
           toast.success(`Cache hit: ${job.title}`, {
-            description: "File is ready for immediate download.",
+            description: shouldAutoSave
+              ? "Cached file is saving automatically..."
+              : "File is ready for immediate download.",
           });
           announce(`Cached download ready for ${job.title}`);
         } else if (!isTerminalJobStatus(job.status)) {
@@ -942,12 +1121,32 @@ export function DownloaderWorkspace() {
           batch.jobs.every((j) => isTerminalJobStatus(j.status));
         if (!isTerminalBatchStatus(batch.status) || !allTerminal) {
           announcedTerminalRef.current.delete(`batch:${batch.id}`);
+          autoDownloadedRef.current.delete(`batch:${batch.id}`);
           ensureBatchSubscription(batch.id);
+          toast.info(`Batch queued: ${batch.title}`, {
+            description: `${batch.total_items} videos · ${option.type.toUpperCase()} ${option.quality}`,
+          });
+        } else {
+          const key = `batch:${batch.id}`;
+          announcedTerminalRef.current.add(key);
+          const zipHref = resolveFileUrl(batch.zip_download_url);
+          const shouldAutoSaveZip =
+            autoDownloadRef.current &&
+            batch.zip_ready &&
+            Boolean(zipHref) &&
+            !autoDownloadedRef.current.has(key);
+          if (shouldAutoSaveZip && zipHref) {
+            autoDownloadedRef.current.add(key);
+            updatePersonalQueue((prev) => markBatchDownloaded(prev, batch.id));
+            triggerBrowserDownload(zipHref);
+          }
+          toast.success(`Batch ready: ${batch.title}`, {
+            description: shouldAutoSaveZip
+              ? `${batch.completed_items} cached tracks · Saving ZIP automatically...`
+              : `${batch.completed_items} tracks ready for download.`,
+          });
         }
 
-        toast.info(`Batch queued: ${batch.title}`, {
-          description: `${batch.total_items} videos · ${option.type.toUpperCase()} ${option.quality}`,
-        });
         announce(
           `Queued batch download of ${batch.total_items} videos from ${batch.title}`,
         );
@@ -1013,9 +1212,11 @@ export function DownloaderWorkspace() {
       try {
         const retried = await retryJob(jobId);
         announcedTerminalRef.current.delete(retried.id);
+        autoDownloadedRef.current.delete(retried.id);
 
         if (retried.batch_id) {
           announcedTerminalRef.current.delete(`batch:${retried.batch_id}`);
+          autoDownloadedRef.current.delete(`batch:${retried.batch_id}`);
           try {
             const refreshedBatch = await getBatch(retried.batch_id);
             updatePersonalQueue((prev) =>
@@ -1101,11 +1302,13 @@ export function DownloaderWorkspace() {
       try {
         const updated = await retryFailedBatchJobs(batchId);
         announcedTerminalRef.current.delete(`batch:${updated.id}`);
+        autoDownloadedRef.current.delete(`batch:${updated.id}`);
         const requeuedIds = updated.jobs
           .filter((job) => !isTerminalJobStatus(job.status))
           .map((job) => job.id);
         for (const jobId of requeuedIds) {
           announcedTerminalRef.current.delete(jobId);
+          autoDownloadedRef.current.delete(jobId);
         }
         updatePersonalQueue((prev) =>
           resetBatchTracksDownload(prev, updated.id, requeuedIds),
@@ -1449,6 +1652,10 @@ export function DownloaderWorkspace() {
                 key={mediaInfo.video_id}
                 video={mediaInfo}
                 isSubmitting={isSubmittingJob}
+                preferredMediaType={userPreferences.mediaType}
+                preferredMp3Quality={userPreferences.mp3Quality}
+                preferredMp4Quality={userPreferences.mp4Quality}
+                onPreferencesChange={patchUserPreferences}
                 onDownload={(opt) => void handleCreateDownload(opt)}
                 onSwitchToPlaylist={handleSwitchToPlaylist}
               />
@@ -1457,6 +1664,10 @@ export function DownloaderWorkspace() {
                 key={mediaInfo.playlist_id}
                 playlist={mediaInfo}
                 isSubmitting={isSubmittingJob}
+                preferredMediaType={userPreferences.mediaType}
+                preferredMp3Quality={userPreferences.mp3Quality}
+                preferredMp4Quality={userPreferences.mp4Quality}
+                onPreferencesChange={patchUserPreferences}
                 onQueueBatch={(ids, opt) => void handleCreateBatch(ids, opt)}
                 onInspectVideo={handleInspectPlaylistVideo}
               />
@@ -1473,6 +1684,10 @@ export function DownloaderWorkspace() {
           downloadedBatchAt={downloadedBatchAt}
           batchDownloadedTrackIds={batchDownloadedTrackIds}
           isInitialLoading={isQueueLoading}
+          autoDownload={userPreferences.autoDownload}
+          onAutoDownloadChange={(enabled) =>
+            patchUserPreferences({ autoDownload: enabled })
+          }
           onCancelJob={(id) => void handleCancelJob(id)}
           onRetryJob={(id) => void handleRetryJob(id)}
           onCancelBatch={(id) => void handleCancelBatch(id)}

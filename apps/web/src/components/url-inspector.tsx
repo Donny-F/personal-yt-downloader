@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { normalizeYouTubeLink, validateYouTubeLink } from "@/lib/format";
+import { useIsClient } from "@/lib/hooks";
 import { InfoTooltip } from "@/components/info-tooltip";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -47,6 +48,13 @@ export function UrlInspector({
   const errorId = React.useId();
   const refreshSwitchId = React.useId();
   const inputRef = React.useRef<HTMLInputElement>(null);
+  const isClient = useIsClient();
+  const showPasteButton =
+    !isClient ||
+    (typeof window !== "undefined" &&
+      window.isSecureContext &&
+      typeof navigator !== "undefined" &&
+      typeof navigator.clipboard?.readText === "function");
 
   const [validationError, setValidationError] = React.useState<string | null>(
     null,
@@ -234,17 +242,19 @@ export function UrlInspector({
               </div>
 
               <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="lg"
-                  onClick={handlePaste}
-                  disabled={isLoading}
-                  className="h-10 flex-1 gap-1.5 px-3 sm:flex-none"
-                >
-                  <ClipboardPaste aria-hidden="true" className="size-4" />
-                  Paste
-                </Button>
+                {showPasteButton ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="lg"
+                    onClick={handlePaste}
+                    disabled={isLoading}
+                    className="h-10 flex-1 gap-1.5 px-3 sm:flex-none"
+                  >
+                    <ClipboardPaste aria-hidden="true" className="size-4" />
+                    Paste
+                  </Button>
+                ) : null}
                 <Button
                   type="submit"
                   size="lg"

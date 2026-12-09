@@ -25,6 +25,10 @@ import {
   type Mp3Quality,
   type PlaylistInfoResponse,
 } from "@yt-downloader/shared";
+import {
+  resolvePreferredTargetQuality,
+  type UserPreferences,
+} from "@/lib/preferences";
 import { InfoTooltip } from "@/components/info-tooltip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -51,6 +55,12 @@ import {
 interface PlaylistPreviewCardProps {
   playlist: PlaylistInfoResponse;
   isSubmitting: boolean;
+  preferredMediaType: MediaType;
+  preferredMp3Quality: Mp3Quality;
+  preferredMp4Quality: string;
+  onPreferencesChange: (
+    patch: Partial<Pick<UserPreferences, "mediaType" | "mp3Quality" | "mp4Quality">>,
+  ) => void;
   onQueueBatch: (videoIds: string[], option: DownloadOption) => void;
   onInspectVideo: (url: string) => void;
 }
@@ -58,6 +68,10 @@ interface PlaylistPreviewCardProps {
 export function PlaylistPreviewCard({
   playlist,
   isSubmitting,
+  preferredMediaType,
+  preferredMp3Quality,
+  preferredMp4Quality,
+  onPreferencesChange,
   onQueueBatch,
   onInspectVideo,
 }: PlaylistPreviewCardProps) {
@@ -82,15 +96,33 @@ export function PlaylistPreviewCard({
     () => new Set(eligibleEntries.map((entry) => entry.video_id)),
   );
   const [filterQuery, setFilterQuery] = React.useState("");
-  const [mediaType, setMediaType] = React.useState<MediaType>("mp4");
+  const [mediaType, setMediaType] = React.useState<MediaType>(preferredMediaType);
   const [mp3Quality, setMp3Quality] = React.useState<Mp3Quality>(
-    mp3Options.includes("320kbps")
-      ? "320kbps"
-      : mp3Options[mp3Options.length - 1] ?? "320kbps",
+    mp3Options.includes(preferredMp3Quality)
+      ? preferredMp3Quality
+      : mp3Options.includes("320kbps")
+        ? "320kbps"
+        : mp3Options[mp3Options.length - 1] ?? "320kbps",
   );
-  const [mp4Quality, setMp4Quality] = React.useState<string>(
-    mp4Targets.includes("1080p") ? "1080p" : mp4Targets[0] ?? "1080p",
+  const [mp4Quality, setMp4Quality] = React.useState<string>(() =>
+    resolvePreferredTargetQuality(preferredMp4Quality, mp4Targets),
   );
+
+  const handleMediaTypeChange = (next: MediaType) => {
+    setMediaType(next);
+    onPreferencesChange({ mediaType: next });
+  };
+
+  const handleQualityChange = (val: string) => {
+    if (mediaType === "mp3") {
+      const next = val as Mp3Quality;
+      setMp3Quality(next);
+      onPreferencesChange({ mp3Quality: next });
+    } else {
+      setMp4Quality(val);
+      onPreferencesChange({ mp4Quality: val });
+    }
+  };
 
   const filteredEntries = React.useMemo(() => {
     const q = filterQuery.trim().toLowerCase();
@@ -269,7 +301,7 @@ export function PlaylistPreviewCard({
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
             <Tabs
               value={mediaType}
-              onValueChange={(val) => setMediaType(val as MediaType)}
+              onValueChange={(val) => handleMediaTypeChange(val as MediaType)}
               className="w-full sm:w-auto"
             >
               <TabsList className="grid w-full grid-cols-2 sm:w-56">
@@ -293,13 +325,7 @@ export function PlaylistPreviewCard({
               </Label>
               <Select
                 value={activeQuality}
-                onValueChange={(val) => {
-                  if (mediaType === "mp3") {
-                    setMp3Quality(val as Mp3Quality);
-                  } else {
-                    setMp4Quality(val);
-                  }
-                }}
+                onValueChange={handleQualityChange}
               >
                 <SelectTrigger
                   id={qualitySelectId}
