@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shutil
 import threading
 import time
 import zipfile
@@ -67,6 +68,20 @@ async def find_cached_job(session: AsyncSession, cache_key: str) -> Job | None:
         if candidate.file_path and Path(candidate.file_path).is_file():
             return candidate
     return None
+
+
+async def find_active_job(session: AsyncSession, cache_key: str) -> Job | None:
+    """Return an existing queued/downloading/converting job matching cache_key, if any."""
+    stmt = (
+        select(Job)
+        .where(
+            Job.cache_key == cache_key,
+            Job.status.in_(ACTIVE_JOB_STATUSES),
+        )
+        .order_by(Job.created_at.desc())
+        .limit(1)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
 
 
 async def safe_delete_file(
@@ -148,6 +163,7 @@ class WorkerManager:
         self._cancel_events: dict[tuple[str, int], threading.Event] = {}
         self._transcode_hints: dict[tuple[str, int], bool] = {}
         self._job_locks: dict[str, asyncio.Lock] = {}
+        self._batch_locks: dict[str, asyncio.Lock] = {}
         self._zip_locks: dict[str, asyncio.Lock] = {}
         self._active_file_refs: Counter[str] = Counter()
         self._next_cleanup_at: datetime | None = None
@@ -206,6 +222,7 @@ class WorkerManager:
         self._running = True
 
         await self.recover_interrupted_jobs()
+        self.cleanup_orphaned_tmp_artifacts()
         await self.run_cleanup_once()
 
         for idx in range(max(1, settings.max_concurrent_jobs)):
@@ -244,6 +261,7 @@ class WorkerManager:
         self._cancel_events.clear()
         self._transcode_hints.clear()
         self._job_locks.clear()
+        self._batch_locks.clear()
         self._zip_locks.clear()
         self._active_file_refs.clear()
         self._queue = None
@@ -277,6 +295,37 @@ class WorkerManager:
 
             logger.info("Recovered %d interrupted jobs on startup.", len(interrupted))
             return len(interrupted)
+
+    def cleanup_orphaned_tmp_artifacts(self) -> int:
+        """Remove orphaned work dirs in storage/tmp and stray .tmp files on startup before workers begin."""
+        removed = 0
+
+        if settings.tmp_dir.is_dir():
+            for entry in list(settings.tmp_dir.iterdir()):
+                try:
+                    if entry.is_dir() and not entry.is_symlink():
+                        shutil.rmtree(entry)
+                    else:
+                        entry.unlink(missing_ok=True)
+                    removed += 1
+                except OSError as exc:
+                    logger.warning("Failed to remove orphaned tmp artifact %s: %s", entry, exc)
+
+        for directory in (settings.media_dir, settings.zip_dir):
+            if not directory.is_dir():
+                continue
+            for entry in list(directory.glob(".*.tmp")):
+                if not entry.is_file():
+                    continue
+                try:
+                    entry.unlink(missing_ok=True)
+                    removed += 1
+                except OSError as exc:
+                    logger.warning("Failed to remove orphaned tmp file %s: %s", entry, exc)
+
+        if removed:
+            logger.info("Cleaned up %d orphaned temp artifact(s) on startup.", removed)
+        return removed
 
     def _is_current_run(self, job_id: str, run_id: int) -> bool:
         return self._job_generations.get(job_id) == run_id
@@ -317,6 +366,76 @@ class WorkerManager:
 
         return job
 
+    async def cancel_batch(self, session: AsyncSession, batch: Batch) -> BatchResponse:
+        """Cancel all queued/active jobs in a batch atomically and sync batch status."""
+        jobs_stmt = select(Job).where(Job.batch_id == batch.id).order_by(Job.created_at.asc())
+        jobs = list((await session.execute(jobs_stmt)).scalars().all())
+        active_jobs = [job for job in jobs if job.status in ACTIVE_JOB_STATUSES]
+        if not active_jobs:
+            raise ValueError("No active jobs to cancel in this batch.")
+
+        active_ids = {job.id for job in active_jobs}
+        for (jid, _rid), event in list(self._cancel_events.items()):
+            if jid in active_ids:
+                event.set()
+
+        now = utcnow()
+        for job in active_jobs:
+            self._job_generations[job.id] = self._job_generations.get(job.id, 0) + 1
+            job.status = "cancelled"
+            job.stage = "cancelled"
+            job.speed_bps = None
+            job.eta_seconds = None
+            job.error_message = None
+            job.updated_at = now
+
+        await session.commit()
+        for job in active_jobs:
+            await session.refresh(job)
+            self.publish_job(job)
+
+        batch_resp = await self.sync_batch(session, batch.id, invalidate_zip=True)
+        assert batch_resp is not None
+        return batch_resp
+
+    async def retry_failed_batch_jobs(self, session: AsyncSession, batch: Batch) -> BatchResponse:
+        """Re-queue all failed or cancelled jobs in a batch and sync batch status."""
+        jobs_stmt = select(Job).where(Job.batch_id == batch.id).order_by(Job.created_at.asc())
+        jobs = list((await session.execute(jobs_stmt)).scalars().all())
+        retryable_jobs = [job for job in jobs if job.status in ("failed", "cancelled")]
+        if not retryable_jobs:
+            raise ValueError("No failed or cancelled jobs to retry in this batch.")
+
+        now = utcnow()
+        for job in retryable_jobs:
+            job.status = "queued"
+            job.stage = "queued"
+            job.progress = 0.0
+            job.speed_bps = None
+            job.eta_seconds = None
+            job.error_message = None
+            job.expired_reason = None
+            job.file_path = None
+            job.file_name = None
+            job.file_size = None
+            job.cache_hit = False
+            job.completed_at = None
+            job.expires_at = None
+            job.updated_at = now
+
+        await session.commit()
+        for job in retryable_jobs:
+            await session.refresh(job)
+            self.publish_job(job)
+
+        batch_resp = await self.sync_batch(session, batch.id, invalidate_zip=True)
+        assert batch_resp is not None
+
+        for job in retryable_jobs:
+            await self.enqueue_job(job.id)
+
+        return batch_resp
+
     def publish_job(self, job: Job) -> None:
         payload = JobResponse.from_orm_job(job).model_dump(mode="json")
         event_broker.publish(f"job:{job.id}", payload)
@@ -328,52 +447,54 @@ class WorkerManager:
         *,
         invalidate_zip: bool = False,
     ) -> BatchResponse | None:
-        batch = await session.get(Batch, batch_id)
-        if batch is None:
-            return None
+        lock = self._batch_locks.setdefault(batch_id, asyncio.Lock())
+        async with lock:
+            batch = await session.get(Batch, batch_id)
+            if batch is None:
+                return None
 
-        jobs_stmt = select(Job).where(Job.batch_id == batch_id).order_by(Job.created_at.asc())
-        jobs = list((await session.execute(jobs_stmt)).scalars().all())
+            jobs_stmt = select(Job).where(Job.batch_id == batch_id).order_by(Job.created_at.asc())
+            jobs = list((await session.execute(jobs_stmt)).scalars().all())
 
-        total = len(jobs)
-        completed = sum(1 for j in jobs if j.status == "completed")
-        failed_only = sum(1 for j in jobs if j.status == "failed")
-        cancelled = sum(1 for j in jobs if j.status == "cancelled")
-        active = sum(1 for j in jobs if j.status in ("downloading", "converting"))
-        queued = sum(1 for j in jobs if j.status == "queued")
+            total = len(jobs)
+            completed = sum(1 for j in jobs if j.status == "completed")
+            failed_only = sum(1 for j in jobs if j.status == "failed")
+            cancelled = sum(1 for j in jobs if j.status == "cancelled")
+            active = sum(1 for j in jobs if j.status in ("downloading", "converting"))
+            queued = sum(1 for j in jobs if j.status == "queued")
 
-        if total == 0:
-            new_status = "completed"
-        elif active > 0 or (queued > 0 and (completed + failed_only + cancelled) > 0):
-            new_status = "processing"
-        elif queued == total:
-            new_status = "queued"
-        elif completed == total:
-            new_status = "completed"
-        elif completed > 0:
-            new_status = "partial_failed"
-        elif cancelled == total:
-            new_status = "cancelled"
-        else:
-            new_status = "failed"
+            if total == 0:
+                new_status = "completed"
+            elif active > 0 or (queued > 0 and (completed + failed_only + cancelled) > 0):
+                new_status = "processing"
+            elif queued == total:
+                new_status = "queued"
+            elif completed == total:
+                new_status = "completed"
+            elif completed > 0:
+                new_status = "partial_failed"
+            elif cancelled == total:
+                new_status = "cancelled"
+            else:
+                new_status = "failed"
 
-        if invalidate_zip and batch.zip_path:
-            try:
-                Path(batch.zip_path).unlink(missing_ok=True)
-            except OSError:
-                pass
-            batch.zip_path = None
+            if invalidate_zip and batch.zip_path:
+                try:
+                    Path(batch.zip_path).unlink(missing_ok=True)
+                except OSError:
+                    pass
+                batch.zip_path = None
 
-        batch.total_items = total
-        batch.completed_items = completed
-        batch.failed_items = failed_only + cancelled
-        batch.status = new_status
-        batch.updated_at = utcnow()
-        await session.commit()
+            batch.total_items = total
+            batch.completed_items = completed
+            batch.failed_items = failed_only + cancelled
+            batch.status = new_status
+            batch.updated_at = utcnow()
+            await session.commit()
 
-        response = BatchResponse.from_orm_batch(batch, jobs)
-        event_broker.publish(f"batch:{batch_id}", response.model_dump(mode="json"))
-        return response
+            response = BatchResponse.from_orm_batch(batch, jobs)
+            event_broker.publish(f"batch:{batch_id}", response.model_dump(mode="json"))
+            return response
 
     async def ensure_batch_zip(self, session: AsyncSession, batch_id: str) -> tuple[Path, str]:
         """Build (or reuse) an on-demand ZIP_STORED archive containing available completed files."""

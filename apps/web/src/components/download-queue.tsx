@@ -70,6 +70,8 @@ interface DownloadQueueProps {
   isInitialLoading: boolean;
   onCancelJob: (jobId: string) => void;
   onRetryJob: (jobId: string) => void;
+  onCancelBatch: (batchId: string) => void;
+  onRetryFailedBatch: (batchId: string) => void;
   onDownloadJob: (job: JobResponse, batchId?: string | null) => void;
   onDownloadBatchZip: (batch: BatchResponse) => void;
   onDismissJob: (jobId: string) => void;
@@ -558,11 +560,13 @@ function BatchCard({
   batch,
   nowMs,
   busyJobIds,
-  isZipBusy,
+  isBatchBusy,
   isDownloaded,
   downloadedTrackIds,
   onCancelJob,
   onRetryJob,
+  onCancelBatch,
+  onRetryFailedBatch,
   onDownloadJob,
   onDownloadBatchZip,
   onDismissBatch,
@@ -570,11 +574,13 @@ function BatchCard({
   batch: BatchResponse;
   nowMs: number | null;
   busyJobIds: Set<string>;
-  isZipBusy: boolean;
+  isBatchBusy: boolean;
   isDownloaded: boolean;
   downloadedTrackIds: Set<string>;
   onCancelJob: (jobId: string) => void;
   onRetryJob: (jobId: string) => void;
+  onCancelBatch: () => void;
+  onRetryFailedBatch: () => void;
   onDownloadJob: (job: JobResponse) => void;
   onDownloadBatchZip: () => void;
   onDismissBatch: () => void;
@@ -588,10 +594,14 @@ function BatchCard({
     batch.source_url,
     batch.playlist_id,
   );
+  const activeTrackCount = batch.jobs.filter(
+    (job) => !isTerminalJobStatus(job.status),
+  ).length;
+  const retryableTrackCount = batch.jobs.filter(
+    (job) => job.status === "failed" || job.status === "cancelled",
+  ).length;
   const isBatchFinished =
-    isTerminalBatchStatus(batch.status) &&
-    (batch.jobs.length === 0 ||
-      batch.jobs.every((job) => isTerminalJobStatus(job.status)));
+    isTerminalBatchStatus(batch.status) && activeTrackCount === 0;
   const availableTrackCount = batch.jobs.filter((job) => {
     if (job.status !== "completed" || !job.file_available) return false;
     const ttl =
@@ -686,18 +696,60 @@ function BatchCard({
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex flex-wrap shrink-0 items-center justify-end gap-1.5">
+            {activeTrackCount > 0 ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isBatchBusy}
+                onClick={onCancelBatch}
+                aria-label={`Cancel all active tracks in ${batch.title}`}
+                className="gap-1.5"
+              >
+                {isBatchBusy ? (
+                  <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+                ) : (
+                  <Ban aria-hidden="true" className="size-3.5" />
+                )}
+                Cancel all
+              </Button>
+            ) : null}
+
+            {retryableTrackCount > 0 ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isBatchBusy}
+                onClick={onRetryFailedBatch}
+                aria-label={`Retry ${retryableTrackCount} failed or cancelled ${
+                  retryableTrackCount === 1 ? "track" : "tracks"
+                } in ${batch.title}`}
+                className="gap-1.5"
+              >
+                {isBatchBusy ? (
+                  <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+                ) : (
+                  <RotateCcw aria-hidden="true" className="size-3.5" />
+                )}
+                {retryableTrackCount > 1
+                  ? `Retry failed (${retryableTrackCount})`
+                  : "Retry failed"}
+              </Button>
+            ) : null}
+
             {effectiveZipReady ? (
               <Button
                 type="button"
                 variant={isDownloaded ? "outline" : "default"}
                 size="sm"
-                disabled={isZipBusy}
+                disabled={isBatchBusy}
                 onClick={onDownloadBatchZip}
                 aria-label={`${isDownloaded ? "Download ZIP again for" : "Download all tracks in"} ${batch.title}`}
                 className="gap-1.5"
               >
-                {isZipBusy ? (
+                {isBatchBusy ? (
                   <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
                 ) : isDownloaded ? (
                   <Check aria-hidden="true" className="size-3.5" />
@@ -820,6 +872,8 @@ export function DownloadQueue({
   isInitialLoading,
   onCancelJob,
   onRetryJob,
+  onCancelBatch,
+  onRetryFailedBatch,
   onDownloadJob,
   onDownloadBatchZip,
   onDismissJob,
@@ -918,13 +972,15 @@ export function DownloadQueue({
               batch={batch}
               nowMs={nowMs}
               busyJobIds={busyJobIds}
-              isZipBusy={busyBatchIds.has(batch.id)}
+              isBatchBusy={busyBatchIds.has(batch.id)}
               isDownloaded={downloadedBatchAt.has(batch.id)}
               downloadedTrackIds={
                 batchDownloadedTrackIds.get(batch.id) ?? new Set<string>()
               }
               onCancelJob={onCancelJob}
               onRetryJob={onRetryJob}
+              onCancelBatch={() => onCancelBatch(batch.id)}
+              onRetryFailedBatch={() => onRetryFailedBatch(batch.id)}
               onDownloadJob={(job) => onDownloadJob(job, batch.id)}
               onDownloadBatchZip={() => onDownloadBatchZip(batch)}
               onDismissBatch={() => onDismissBatch(batch.id)}

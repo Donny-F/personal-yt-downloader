@@ -748,6 +748,15 @@ def test_custom_web_port_and_api_dev_runner(monkeypatch: pytest.MonkeyPatch) -> 
         "reload": True,
     }
 
+    captured.clear()
+    api_dev.main(["--no-reload"])
+    assert captured == {
+        "app": "app.main:app",
+        "host": "127.0.0.1",
+        "port": 8001,
+        "reload": False,
+    }
+
 
 def _assert_utc_iso_timestamp(raw: Any) -> datetime:
     assert isinstance(raw, str), f"Expected ISO timestamp string, got {raw!r}"
@@ -1586,3 +1595,234 @@ async def test_windows_locked_file_cleanup_retries_without_orphaning(
         b = await session.get(Batch, "batchwinlock1")
         assert j is not None and j.file_path is None
         assert b is not None and b.zip_path is None
+
+
+@pytest.mark.asyncio
+async def test_startup_cleans_orphaned_tmp_artifacts(
+    client: httpx.AsyncClient,
+    tmp_path: Path,
+) -> None:
+    _ = client
+    storage = tmp_path / "storage"
+    orphan_dir = storage / "tmp" / "crashed_job_1"
+    orphan_dir.mkdir(parents=True, exist_ok=True)
+    (orphan_dir / "source.mkv.part").write_bytes(b"partial-download")
+    stray_tmp_file = storage / "tmp" / "stray.tmp"
+    stray_tmp_file.write_bytes(b"stray")
+
+    media_dir = storage / "media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    orphan_media_tmp = media_dir / ".job123.mp4.tmp"
+    orphan_media_tmp.write_bytes(b"incomplete-move")
+    real_media = media_dir / "real_job.mp3"
+    real_media.write_bytes(b"valid-audio")
+
+    zip_dir = storage / "zips"
+    zip_dir.mkdir(parents=True, exist_ok=True)
+    orphan_zip_tmp = zip_dir / ".batch123.zip.tmp"
+    orphan_zip_tmp.write_bytes(b"incomplete-zip")
+    real_zip = zip_dir / "real_batch.zip"
+    real_zip.write_bytes(b"valid-zip")
+
+    removed = worker_manager.cleanup_orphaned_tmp_artifacts()
+    assert removed == 4
+    assert not orphan_dir.exists()
+    assert not stray_tmp_file.exists()
+    assert not orphan_media_tmp.exists()
+    assert not orphan_zip_tmp.exists()
+    assert real_media.is_file()
+    assert real_zip.is_file()
+
+
+@pytest.mark.asyncio
+async def test_in_flight_duplicate_download_reuses_active_job(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        youtube,
+        "fetch_video_info",
+        lambda _url: _sample_video_info("dupVid00001", "Duplicate Guard Track"),
+    )
+
+    started = threading.Event()
+    release = threading.Event()
+    convert_calls = 0
+
+    def slow_download(**kwargs: Any) -> Path:
+        nonlocal convert_calls
+        convert_calls += 1
+        started.set()
+        release.wait(timeout=5.0)
+        out: Path = kwargs["output_path"]
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"DEDUPED-MP3")
+        return out
+
+    monkeypatch.setattr(youtube, "download_and_convert", slow_download)
+
+    r1 = await client.post(
+        "/api/v1/downloads",
+        json={
+            "link": "https://www.youtube.com/watch?v=dupVid00001",
+            "option": {"type": "mp3", "quality": "320kbps"},
+        },
+    )
+    assert r1.status_code == 200
+    job1 = r1.json()
+
+    for _ in range(100):
+        if started.is_set():
+            break
+        await asyncio.sleep(0.02)
+    assert started.is_set()
+
+    # Second identical request while first is active reuses the exact same job
+    r2 = await client.post(
+        "/api/v1/downloads",
+        json={
+            "link": "https://youtu.be/dupVid00001",
+            "option": {"type": "mp3", "quality": "320kbps"},
+        },
+    )
+    assert r2.status_code == 200
+    job2 = r2.json()
+    assert job2["id"] == job1["id"]
+
+    release.set()
+    done = await _wait_for_job_terminal(client, job1["id"])
+    assert done["status"] == "completed"
+    assert convert_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_cancel_batch_and_retry_failed_batch_jobs(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    playlist = PlaylistInfoResponse(
+        playlist_id="PLbatchCtrl01",
+        url="https://www.youtube.com/playlist?list=PLbatchCtrl01",
+        title="Batch Control Playlist",
+        description="",
+        thumbnail="https://i.ytimg.com/vi/bcVid000001/hqdefault.jpg",
+        channel="Playlist Owner",
+        entry_count=3,
+        entries=[
+            PlaylistEntryItem(
+                index=1,
+                video_id="bcVid000001",
+                url="https://www.youtube.com/watch?v=bcVid000001",
+                title="Track One",
+                duration=120,
+            ),
+            PlaylistEntryItem(
+                index=2,
+                video_id="bcVid000002",
+                url="https://www.youtube.com/watch?v=bcVid000002",
+                title="Track Two",
+                duration=150,
+            ),
+            PlaylistEntryItem(
+                index=3,
+                video_id="bcVid000003",
+                url="https://www.youtube.com/watch?v=bcVid000003",
+                title="Track Three",
+                duration=180,
+            ),
+        ],
+    )
+    monkeypatch.setattr(youtube, "fetch_playlist_info", lambda _url: playlist)
+
+    track1_done = threading.Event()
+    track2_started = threading.Event()
+    calls_by_video: dict[str, int] = {}
+
+    def first_run_download(**kwargs: Any) -> Path:
+        vid = kwargs["video_id"]
+        calls_by_video[vid] = calls_by_video.get(vid, 0) + 1
+        if vid == "bcVid000001":
+            out: Path = kwargs["output_path"]
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(b"TRACK-1")
+            track1_done.set()
+            return out
+        if vid == "bcVid000002":
+            track2_started.set()
+        cancel_event: threading.Event = kwargs["cancel_event"]
+        if cancel_event.wait(timeout=5.0):
+            raise youtube.JobCancelledError("Cancelled by batch test")
+        raise AssertionError("Expected batch cancellation")
+
+    monkeypatch.setattr(youtube, "download_and_convert", first_run_download)
+
+    create_resp = await client.post(
+        "/api/v1/batches",
+        json={
+            "link": "https://www.youtube.com/playlist?list=PLbatchCtrl01",
+            "option": {"type": "mp3", "quality": "128kbps"},
+        },
+    )
+    assert create_resp.status_code == 200
+    batch_id = create_resp.json()["id"]
+
+    # Wait until track 1 finishes and track 2 is running
+    ready_snap: dict[str, Any] | None = None
+    for _ in range(150):
+        if track1_done.is_set() and track2_started.is_set():
+            snap = (await client.get(f"/api/v1/batches/{batch_id}")).json()
+            if snap["completed_items"] >= 1:
+                ready_snap = snap
+                break
+        await asyncio.sleep(0.02)
+    assert ready_snap is not None, f"Track 1 did not commit completion before cancel: calls={calls_by_video}"
+
+    cancel_resp = await client.post(f"/api/v1/batches/{batch_id}/cancel")
+    assert cancel_resp.status_code == 200
+    cancelled_batch = cancel_resp.json()
+    assert cancelled_batch["status"] == "partial_failed"
+    assert cancelled_batch["completed_items"] == 1
+    assert cancelled_batch["failed_items"] == 2
+    assert cancelled_batch["zip_ready"] is True
+    statuses = {j["video_id"]: j["status"] for j in cancelled_batch["jobs"]}
+    assert statuses == {
+        "bcVid000001": "completed",
+        "bcVid000002": "cancelled",
+        "bcVid000003": "cancelled",
+    }
+
+    # Cancelling again when nothing is active -> 409
+    cancel_again = await client.post(f"/api/v1/batches/{batch_id}/cancel")
+    assert cancel_again.status_code == 409
+
+    # Missing batch -> 404
+    assert (await client.post("/api/v1/batches/nonexistent/cancel")).status_code == 404
+    assert (await client.post("/api/v1/batches/nonexistent/retry-failed")).status_code == 404
+
+    # Retry failed/cancelled tracks with succeeding implementation
+    def second_run_download(**kwargs: Any) -> Path:
+        vid = kwargs["video_id"]
+        calls_by_video[vid] = calls_by_video.get(vid, 0) + 1
+        out: Path = kwargs["output_path"]
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(f"TRACK-{vid}".encode())
+        return out
+
+    monkeypatch.setattr(youtube, "download_and_convert", second_run_download)
+
+    retry_resp = await client.post(f"/api/v1/batches/{batch_id}/retry-failed")
+    assert retry_resp.status_code == 200
+    retried_batch = retry_resp.json()
+    assert retried_batch["status"] == "processing"
+
+    finished = await _wait_for_batch_terminal(client, batch_id)
+    assert finished["status"] == "completed"
+    assert finished["completed_items"] == 3
+    assert finished["failed_items"] == 0
+    assert finished["zip_ready"] is True
+    # Track 1 was NOT re-converted
+    assert calls_by_video["bcVid000001"] == 1
+
+    # Retrying again when all succeeded -> 409
+    retry_again = await client.post(f"/api/v1/batches/{batch_id}/retry-failed")
+    assert retry_again.status_code == 409

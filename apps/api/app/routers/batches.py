@@ -315,6 +315,34 @@ async def stream_batch_events(
     )
 
 
+@router.post("/batches/{batch_id}/cancel", response_model=BatchResponse)
+async def cancel_batch(
+    batch_id: str,
+    db: DbSession,
+) -> BatchResponse:
+    batch = await db.get(Batch, batch_id)
+    if batch is None:
+        raise HTTPException(status_code=404, detail="Batch not found.")
+    try:
+        return await worker_manager.cancel_batch(db, batch)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/batches/{batch_id}/retry-failed", response_model=BatchResponse)
+async def retry_failed_batch_jobs(
+    batch_id: str,
+    db: DbSession,
+) -> BatchResponse:
+    batch = await db.get(Batch, batch_id)
+    if batch is None:
+        raise HTTPException(status_code=404, detail="Batch not found.")
+    try:
+        return await worker_manager.retry_failed_batch_jobs(db, batch)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @router.get("/batches/{batch_id}/zip")
 async def download_batch_zip(
     batch_id: str,

@@ -11,6 +11,7 @@ import type {
 } from "@yt-downloader/shared";
 import {
   ApiError,
+  cancelBatch,
   cancelJob,
   checkHealth,
   createBatch,
@@ -23,6 +24,7 @@ import {
   isTerminalBatchStatus,
   isTerminalJobStatus,
   resolveFileUrl,
+  retryFailedBatchJobs,
   retryJob,
   subscribeBatchEvents,
   subscribeJobEvents,
@@ -44,6 +46,7 @@ import {
   removeTrackedItems,
   removeTrackedJob,
   resetBatchTrackDownload,
+  resetBatchTracksDownload,
   savePersonalQueue,
   type PersonalQueueState,
 } from "@/lib/personal-queue";
@@ -865,6 +868,15 @@ export function DownloaderWorkspace() {
           link: mediaInfo.url,
           option,
         });
+        const alreadyActiveOnDevice = queueJobsRef.current.some(
+          (existing) =>
+            existing.id === job.id && !isTerminalJobStatus(existing.status),
+        );
+        const joinedInFlightJob =
+          alreadyActiveOnDevice ||
+          job.status === "downloading" ||
+          job.status === "converting";
+
         updatePersonalQueue((prev) => addTrackedJob(prev, job.id));
         setQueueJobs((prev) => upsertJobList(prev, job));
 
@@ -877,10 +889,17 @@ export function DownloaderWorkspace() {
         } else if (!isTerminalJobStatus(job.status)) {
           announcedTerminalRef.current.delete(job.id);
           ensureJobSubscription(job.id);
-          toast.info(`Queued: ${job.title}`, {
-            description: `${option.type.toUpperCase()} · ${option.quality}`,
-          });
-          announce(`Queued ${option.type} download for ${job.title}`);
+          if (joinedInFlightJob) {
+            toast.info(`Already in progress: ${job.title}`, {
+              description: "Attached to the active conversion instead of duplicating it.",
+            });
+            announce(`Attached to active download for ${job.title}`);
+          } else {
+            toast.info(`Queued: ${job.title}`, {
+              description: `${option.type.toUpperCase()} · ${option.quality}`,
+            });
+            announce(`Queued ${option.type} download for ${job.title}`);
+          }
         }
 
         triggerHistoryRefresh(false);
@@ -1035,6 +1054,83 @@ export function DownloaderWorkspace() {
       ensureBatchSubscription,
       ensureJobSubscription,
       setJobBusy,
+      triggerHistoryRefresh,
+      updatePersonalQueue,
+    ],
+  );
+
+  // Cancel all active jobs in a playlist batch
+  const handleCancelBatch = React.useCallback(
+    async (batchId: string) => {
+      setBatchBusy(batchId, true);
+      try {
+        const updated = await cancelBatch(batchId);
+        closeBatchStream(batchId);
+        announcedTerminalRef.current.add(`batch:${updated.id}`);
+        for (const job of updated.jobs) {
+          if (isTerminalJobStatus(job.status)) {
+            closeJobStream(job.id);
+            announcedTerminalRef.current.add(job.id);
+          }
+        }
+        setBatches((prev) => upsertBatchList(prev, updated));
+        toast.info(`Cancelled remaining tracks: ${updated.title}`);
+        announce(`Cancelled active tracks in ${updated.title}`);
+        triggerHistoryRefresh(false);
+      } catch (error) {
+        toast.error("Unable to cancel batch", {
+          description: getErrorMessage(error, "Batch cancel request failed."),
+        });
+      } finally {
+        setBatchBusy(batchId, false);
+      }
+    },
+    [
+      announce,
+      closeBatchStream,
+      closeJobStream,
+      setBatchBusy,
+      triggerHistoryRefresh,
+    ],
+  );
+
+  // Retry all failed or cancelled jobs in a playlist batch
+  const handleRetryFailedBatch = React.useCallback(
+    async (batchId: string) => {
+      setBatchBusy(batchId, true);
+      try {
+        const updated = await retryFailedBatchJobs(batchId);
+        announcedTerminalRef.current.delete(`batch:${updated.id}`);
+        const requeuedIds = updated.jobs
+          .filter((job) => !isTerminalJobStatus(job.status))
+          .map((job) => job.id);
+        for (const jobId of requeuedIds) {
+          announcedTerminalRef.current.delete(jobId);
+        }
+        updatePersonalQueue((prev) =>
+          resetBatchTracksDownload(prev, updated.id, requeuedIds),
+        );
+        setBatches((prev) => upsertBatchList(prev, updated));
+        ensureBatchSubscription(updated.id);
+        toast.info(`Re-queued failed tracks: ${updated.title}`, {
+          description: `${requeuedIds.length} ${
+            requeuedIds.length === 1 ? "track" : "tracks"
+          } queued.`,
+        });
+        announce(`Re-queued failed tracks in ${updated.title}`);
+        triggerHistoryRefresh(false);
+      } catch (error) {
+        toast.error("Unable to retry failed tracks", {
+          description: getErrorMessage(error, "Batch retry request failed."),
+        });
+      } finally {
+        setBatchBusy(batchId, false);
+      }
+    },
+    [
+      announce,
+      ensureBatchSubscription,
+      setBatchBusy,
       triggerHistoryRefresh,
       updatePersonalQueue,
     ],
@@ -1379,6 +1475,8 @@ export function DownloaderWorkspace() {
           isInitialLoading={isQueueLoading}
           onCancelJob={(id) => void handleCancelJob(id)}
           onRetryJob={(id) => void handleRetryJob(id)}
+          onCancelBatch={(id) => void handleCancelBatch(id)}
+          onRetryFailedBatch={(id) => void handleRetryFailedBatch(id)}
           onDownloadJob={(job, batchId) => void handleDownloadJob(job, batchId)}
           onDownloadBatchZip={(batch) => void handleDownloadBatchZip(batch)}
           onDismissJob={handleDismissJob}

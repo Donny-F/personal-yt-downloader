@@ -231,6 +231,8 @@ Interactive Swagger documentation is available at `http://localhost:8000/docs` w
 | `GET` | `/api/v1/batches` | List recent playlist batches (latest 20) |
 | `GET` | `/api/v1/batches/{id}` | Retrieve batch status and child jobs |
 | `GET` | `/api/v1/batches/{id}/events` | Stream live batch progress via Server-Sent Events (SSE) |
+| `POST` | `/api/v1/batches/{id}/cancel` | Cancel all queued or active jobs in a batch |
+| `POST` | `/api/v1/batches/{id}/retry-failed` | Re-queue all failed or cancelled jobs in a batch |
 | `GET` | `/api/v1/batches/{id}/zip` | Download all completed files in a batch as a `.zip` archive |
 | `GET` | `/api/v1/history` | Paginated, filterable job history (`limit`, `offset`, `status`, `media_type`, `q`) |
 | `DELETE` | `/api/v1/history/{id}` | Delete a history entry (and remove its disk file if unreferenced) |
