@@ -4,8 +4,8 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import event
-from sqlalchemy.engine import make_url
+from sqlalchemy import event, inspect, text
+from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -95,3 +95,13 @@ async_session_factory = async_sessionmaker(
 async def get_db() -> AsyncIterator[AsyncSession]:
     async with async_session_factory() as session:
         yield session
+
+
+def ensure_schema_columns(connection: Connection) -> None:
+    """Backfill additive nullable columns on existing create_all-managed DBs (SQLite & Postgres)."""
+    inspector = inspect(connection)
+    if "jobs" not in inspector.get_table_names():
+        return
+    job_columns = {col["name"] for col in inspector.get_columns("jobs")}
+    if "expired_reason" not in job_columns:
+        connection.execute(text("ALTER TABLE jobs ADD COLUMN expired_reason VARCHAR(32)"))

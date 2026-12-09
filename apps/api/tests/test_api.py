@@ -527,6 +527,11 @@ async def test_recover_interrupted_jobs_and_ttl_cleanup(
     assert not expired_file.exists()
     assert not expired_zip.exists()
 
+    expired_resp = await client.get("/api/v1/jobs/jobexpired01")
+    assert expired_resp.status_code == 200
+    assert expired_resp.json()["file_available"] is False
+    assert expired_resp.json()["expired_reason"] == "ttl"
+
 
 async def test_cache_eviction_by_file_count_and_size(
     client: httpx.AsyncClient,
@@ -632,10 +637,14 @@ async def test_cache_eviction_by_file_count_and_size(
     assert not f1.exists()
     assert f2.exists() and f3.exists()
 
-    # History row for j1 remains intact, just marked unavailable on disk
+    # History row for j1 remains intact, just marked unavailable with file_limit reason
     hist_resp = await client.get("/api/v1/jobs/jobevict0001")
     assert hist_resp.status_code == 200
     assert hist_resp.json()["file_available"] is False
+    assert hist_resp.json()["expired_reason"] == "file_limit"
+    j1_file = await client.get("/api/v1/jobs/jobevict0001/file")
+    assert j1_file.status_code == 410
+    assert "max cached files limit" in j1_file.json()["detail"]
 
     # 2. Size limit = 1 MB -> evicts ZIP first, then f2, while protecting f3
     monkeypatch.setattr(settings, "max_cache_files", 0)
@@ -646,6 +655,26 @@ async def test_cache_eviction_by_file_count_and_size(
     assert not z1.exists()
     assert not f2.exists()
     assert f3.exists()
+
+    j2_resp = await client.get("/api/v1/jobs/jobevict0002")
+    assert j2_resp.status_code == 200
+    assert j2_resp.json()["file_available"] is False
+    assert j2_resp.json()["expired_reason"] == "size_limit"
+    j2_file = await client.get("/api/v1/jobs/jobevict0002/file")
+    assert j2_file.status_code == 410
+    assert "cache size limit" in j2_file.json()["detail"]
+
+    j3_resp = await client.get("/api/v1/jobs/jobevict0003")
+    assert j3_resp.status_code == 200
+    assert j3_resp.json()["file_available"] is True
+    assert j3_resp.json()["expired_reason"] is None
+
+    # 3. Manual deletion from disk reports missing_file
+    f3.unlink()
+    j3_missing = await client.get("/api/v1/jobs/jobevict0003")
+    assert j3_missing.status_code == 200
+    assert j3_missing.json()["file_available"] is False
+    assert j3_missing.json()["expired_reason"] == "missing_file"
 
 
 def test_local_ip_extends_cors_origins() -> None:
@@ -837,3 +866,155 @@ async def test_sqlite_endpoints_serialize_utc_timestamps_for_jobs_history_sse_an
     sse_batch = json.loads(batch_data_line.removeprefix("data: "))
     _assert_utc_iso_timestamp(sse_batch["created_at"])
     _assert_utc_iso_timestamp(sse_batch["updated_at"])
+
+
+@pytest.mark.asyncio
+async def test_cache_eviction_completes_before_job_completion_event(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.config import settings
+    from app.services.events import event_broker
+
+    monkeypatch.setattr(settings, "max_cache_size_mb", 1)
+    monkeypatch.setattr(settings, "max_cache_files", 0)
+
+    def fake_fetch_video(url: str) -> VideoInfoResponse:
+        vid = "evictRace001" if "evictRace001" in url else "evictRace002"
+        return _sample_video_info(vid, f"Track {vid}")
+
+    def fake_download_and_convert(**kwargs: Any) -> Path:
+        out: Path = kwargs["output_path"]
+        out.parent.mkdir(parents=True, exist_ok=True)
+        # 700 KB each -> two files (~1.4 MB) exceed 1 MB cache limit
+        out.write_bytes(b"a" * (700 * 1024))
+        return out
+
+    monkeypatch.setattr(youtube, "fetch_video_info", fake_fetch_video)
+    monkeypatch.setattr(youtube, "download_and_convert", fake_download_and_convert)
+
+    r1 = await client.post(
+        "/api/v1/downloads",
+        json={
+            "link": "https://www.youtube.com/watch?v=evictRace001",
+            "option": {"type": "mp3", "quality": "320kbps"},
+        },
+    )
+    assert r1.status_code == 200
+    job1_id = r1.json()["id"]
+    done1 = await _wait_for_job_terminal(client, job1_id)
+    assert done1["status"] == "completed"
+    assert done1["file_available"] is True
+
+    # Pause job2 briefly so we can subscribe to its event channel before it finishes
+    allow_job2 = threading.Event()
+
+    def gated_download_and_convert(**kwargs: Any) -> Path:
+        allow_job2.wait(timeout=5.0)
+        return fake_download_and_convert(**kwargs)
+
+    monkeypatch.setattr(youtube, "download_and_convert", gated_download_and_convert)
+
+    r2 = await client.post(
+        "/api/v1/downloads",
+        json={
+            "link": "https://www.youtube.com/watch?v=evictRace002",
+            "option": {"type": "mp3", "quality": "320kbps"},
+        },
+    )
+    assert r2.status_code == 200
+    job2_id = r2.json()["id"]
+
+    async with event_broker.subscribe(f"job:{job2_id}") as queue:
+        allow_job2.set()
+        while True:
+            payload = await asyncio.wait_for(queue.get(), timeout=5.0)
+            if payload.get("status") == "completed":
+                break
+
+    # Immediately upon receiving job2's completion event, job1 must already be evicted
+    j1_after = await client.get(f"/api/v1/jobs/{job1_id}")
+    assert j1_after.status_code == 200
+    assert j1_after.json()["file_available"] is False
+    assert j1_after.json()["download_url"] is None
+    assert j1_after.json()["expired_reason"] == "size_limit"
+
+    j1_file = await client.get(f"/api/v1/jobs/{job1_id}/file")
+    assert j1_file.status_code == 410
+    assert "cache size limit" in j1_file.json()["detail"]
+
+    j2_after = await client.get(f"/api/v1/jobs/{job2_id}")
+    assert j2_after.status_code == 200
+    assert j2_after.json()["file_available"] is True
+    assert j2_after.json()["expired_reason"] is None
+
+    # Retrying evicted job1 clears expired_reason
+    monkeypatch.setattr(youtube, "download_and_convert", fake_download_and_convert)
+    retry_resp = await client.post(f"/api/v1/jobs/{job1_id}/retry")
+    assert retry_resp.status_code == 200
+    assert retry_resp.json()["expired_reason"] is None
+    retried_done = await _wait_for_job_terminal(client, job1_id)
+    assert retried_done["status"] == "completed"
+    assert retried_done["file_available"] is True
+    assert retried_done["expired_reason"] is None
+
+
+@pytest.mark.asyncio
+async def test_batch_zip_survives_cache_eviction_under_small_limit(
+    client: httpx.AsyncClient,
+    tmp_path: Path,
+    db_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "max_cache_size_mb", 1)
+    monkeypatch.setattr(settings, "max_cache_files", 0)
+
+    media_file = tmp_path / "storage" / "media" / "batch_track_1.mp3"
+    media_file.parent.mkdir(parents=True, exist_ok=True)
+    payload = b"z" * (700 * 1024)
+    media_file.write_bytes(payload)
+
+    now = utcnow()
+    async with db_session_factory() as session:
+        batch = Batch(
+            id="batchzipprot01",
+            playlist_id="PLzipprot",
+            source_url="https://www.youtube.com/playlist?list=PLzipprot",
+            title="Protected Zip Batch",
+            media_type="mp3",
+            requested_quality="320kbps",
+            status="completed",
+            total_items=1,
+            completed_items=1,
+            updated_at=now,
+        )
+        job = Job(
+            id="jobzipprot0001",
+            batch_id=batch.id,
+            video_id="zipProt0001",
+            source_url="https://www.youtube.com/watch?v=zipProt0001",
+            title="Zip Protected Track",
+            media_type="mp3",
+            requested_quality="320kbps",
+            matched_quality="320kbps",
+            status="completed",
+            stage="completed",
+            progress=100.0,
+            file_path=str(media_file),
+            file_name="Zip Protected Track [320kbps].mp3",
+            file_size=len(payload),
+            completed_at=now,
+            expires_at=now + timedelta(hours=1),
+        )
+        session.add_all([batch, job])
+        await session.commit()
+
+    # Building the 700 KB ZIP pushes total cache to ~1.4 MB (> 1 MB), evicting media_file
+    # while keeping the protected ZIP intact for the response.
+    zip_resp = await client.get("/api/v1/batches/batchzipprot01/zip")
+    assert zip_resp.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(zip_resp.content)) as zf:
+        assert zf.namelist() == ["Zip Protected Track [320kbps].mp3"]
+        assert zf.read("Zip Protected Track [320kbps].mp3") == payload

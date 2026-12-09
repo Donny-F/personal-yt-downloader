@@ -1,3 +1,5 @@
+import type { ExpiredReason } from "@yt-downloader/shared";
+
 export function formatViews(count: number | null | undefined): string {
   if (count == null || !Number.isFinite(count) || count < 0) {
     return "";
@@ -192,6 +194,26 @@ export function validateYouTubeLink(raw: string): string | null {
   }
 
   return null;
+}
+
+export function formatExpiredReason(
+  reason: ExpiredReason | null | undefined,
+  ttlExpired = false,
+): string {
+  switch (reason) {
+    case "size_limit":
+      return "Removed to stay under the cache size limit.";
+    case "file_limit":
+      return "Removed to stay under the max cached files limit.";
+    case "ttl":
+      return "Expired after the file retention period ended.";
+    case "missing_file":
+      return "File is no longer available on disk.";
+    default:
+      return ttlExpired
+        ? "Expired after the file retention period ended."
+        : "File is no longer cached on disk.";
+  }
 }
 
 export function formatStageLabel(stage: string, status: string): string {

@@ -123,6 +123,7 @@ def test_alembic_migrations_compile_offline_for_both_dialects(
     assert "CREATE TABLE media_cache" in up_sql
     assert "CREATE TABLE batches" in up_sql
     assert "CREATE TABLE jobs" in up_sql
+    assert "expired_reason" in up_sql
     assert expected_json_type in up_sql
 
     down_buf = io.StringIO()
@@ -143,4 +144,34 @@ def test_alembic_migrations_run_online_against_sqlite_file(tmp_path: Path) -> No
     assert db_file.is_file()
 
     command.downgrade(_make_alembic_config(db_url), "base")
+    command.upgrade(_make_alembic_config(db_url), "head")
+
+
+def test_ensure_schema_columns_backfills_legacy_db_and_alembic_stays_idempotent(
+    tmp_path: Path,
+) -> None:
+    """Verify startup backfill adds expired_reason on 0001 DBs without breaking later Alembic upgrades."""
+    import asyncio
+
+    from app.database import ensure_schema_columns
+
+    db_file = tmp_path / "legacy_test" / "yt_downloader.db"
+    db_url = f"sqlite+aiosqlite:///{db_file.as_posix()}"
+
+    command.upgrade(_make_alembic_config(db_url), "0001_initial_schema")
+
+    async def _backfill_and_verify() -> None:
+        engine = create_database_engine(db_url)
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(ensure_schema_columns)
+                cols = (await conn.execute(text("PRAGMA table_info(jobs)"))).fetchall()
+                col_names = {row[1] for row in cols}
+                assert "expired_reason" in col_names
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_backfill_and_verify())
+
+    # Running Alembic upgrade to head after startup backfill must succeed cleanly
     command.upgrade(_make_alembic_config(db_url), "head")

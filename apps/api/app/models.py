@@ -109,6 +109,7 @@ class Job(Base):
     cache_hit: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    expired_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(

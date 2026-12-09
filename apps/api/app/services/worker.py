@@ -476,6 +476,7 @@ class WorkerManager:
                     job.speed_bps = None
                     job.eta_seconds = None
                     job.error_message = None
+                    job.expired_reason = None
                     job.completed_at = now
                     job.expires_at = now + timedelta(hours=settings.file_ttl_hours)
                     job.updated_at = now
@@ -685,18 +686,20 @@ class WorkerManager:
             job.speed_bps = None
             job.eta_seconds = None
             job.error_message = None
+            job.expired_reason = None
             job.completed_at = now
             job.expires_at = now + timedelta(hours=settings.file_ttl_hours)
             job.updated_at = now
             await session.commit()
+            await self.enforce_cache_limits(
+                session=session,
+                protect_file_paths={str(produced_path)},
+                defer_batch_ids={job.batch_id} if job.batch_id else None,
+            )
             await session.refresh(job)
             self.publish_job(job)
             if job.batch_id:
                 await self.sync_batch(session, job.batch_id, invalidate_zip=True)
-            await self.enforce_cache_limits(
-                session=session,
-                protect_file_paths={str(produced_path)},
-            )
 
     async def _cleanup_loop(self) -> None:
         interval = max(60, settings.cleanup_interval_minutes * 60)
@@ -714,6 +717,7 @@ class WorkerManager:
         *,
         session: AsyncSession | None = None,
         protect_file_paths: set[str] | None = None,
+        defer_batch_ids: set[str] | None = None,
     ) -> dict[str, int]:
         """Evict oldest cached ZIPs/media files when disk size or file count exceeds configured limits."""
         if settings.max_cache_size_mb <= 0 and settings.max_cache_files <= 0:
@@ -724,12 +728,14 @@ class WorkerManager:
                 return await self._enforce_cache_limits_locked(
                     session,
                     protect_file_paths=protect_file_paths,
+                    defer_batch_ids=defer_batch_ids,
                 )
             factory = self.get_session_factory()
             async with factory() as owned_session:
                 return await self._enforce_cache_limits_locked(
                     owned_session,
                     protect_file_paths=protect_file_paths,
+                    defer_batch_ids=defer_batch_ids,
                 )
 
     async def _enforce_cache_limits_locked(
@@ -737,6 +743,7 @@ class WorkerManager:
         session: AsyncSession,
         *,
         protect_file_paths: set[str] | None = None,
+        defer_batch_ids: set[str] | None = None,
     ) -> dict[str, int]:
         max_bytes = max(0, settings.max_cache_size_mb) * 1024 * 1024
         max_files = max(0, settings.max_cache_files)
@@ -755,6 +762,13 @@ class WorkerManager:
             path = Path(job.file_path)
             if not path.is_file():
                 job.file_path = None
+                if job.expired_reason is None:
+                    expires_at = ensure_utc(job.expires_at)
+                    job.expired_reason = (
+                        "ttl"
+                        if expires_at is not None and expires_at <= now
+                        else "missing_file"
+                    )
                 job.updated_at = now
                 dirty = True
                 continue
@@ -846,6 +860,7 @@ class WorkerManager:
                     break
                 if mentry["norm"] in protected:
                     continue
+                evict_reason = "size_limit" if over_bytes else "file_limit"
                 try:
                     mentry["path"].unlink(missing_ok=True)
                 except OSError as exc:
@@ -853,6 +868,7 @@ class WorkerManager:
                     continue
                 for job in mentry["jobs"]:
                     job.file_path = None
+                    job.expired_reason = evict_reason
                     job.updated_at = now
                     if job.batch_id:
                         affected_batches.add(job.batch_id)
@@ -864,7 +880,19 @@ class WorkerManager:
         if dirty:
             await session.commit()
             for batch_id in affected_batches:
-                await self.sync_batch(session, batch_id, invalidate_zip=True)
+                if defer_batch_ids and batch_id in defer_batch_ids:
+                    continue
+                batch_obj = await session.get(Batch, batch_id)
+                zip_is_protected = bool(
+                    batch_obj
+                    and batch_obj.zip_path
+                    and _norm_path(batch_obj.zip_path) in protected
+                )
+                await self.sync_batch(
+                    session,
+                    batch_id,
+                    invalidate_zip=not zip_is_protected,
+                )
 
         if evicted_files or evicted_zips:
             logger.info(
@@ -905,6 +933,7 @@ class WorkerManager:
                     if job.file_path:
                         candidate_paths.add(job.file_path)
                     job.file_path = None
+                    job.expired_reason = "ttl"
                     job.updated_at = now
 
             await session.flush()

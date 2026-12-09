@@ -375,3 +375,20 @@ export function resolveFileUrl(path: string | null): string | null {
   const normalized = path.startsWith("/") ? path : `/${path}`;
   return `${getApiBase()}${normalized}`;
 }
+
+export function triggerBrowserDownload(
+  href: string,
+  filename?: string | null,
+): void {
+  if (typeof document === "undefined") return;
+  const anchor = document.createElement("a");
+  anchor.href = href;
+  if (filename) {
+    anchor.download = filename;
+  }
+  anchor.rel = "noopener";
+  anchor.style.display = "none";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+}

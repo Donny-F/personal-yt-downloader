@@ -24,6 +24,7 @@ import { formatBytes, type JobResponse } from "@yt-downloader/shared";
 import { resolveFileUrl } from "@/lib/api";
 import {
   formatExactTimestamp,
+  formatExpiredReason,
   formatQualityDisplay,
   formatRelativeTime,
   formatRemainingTtl,
@@ -75,6 +76,7 @@ interface HistoryPanelProps {
   onStatusFilterChange: (value: string) => void;
   onOffsetChange: (offset: number) => void;
   onRefresh: () => void;
+  onDownloadJob: (job: JobResponse) => void;
   onRetryJob: (jobId: string) => void;
   onDeleteJob: (jobId: string) => void;
 }
@@ -95,6 +97,7 @@ export function HistoryPanel({
   onStatusFilterChange,
   onOffsetChange,
   onRefresh,
+  onDownloadJob,
   onRetryJob,
   onDeleteJob,
 }: HistoryPanelProps) {
@@ -468,13 +471,25 @@ export function HistoryPanel({
                     <TableCell>
                       {item.status === "completed" ? (
                         isExpiredCompleted ? (
-                          <Badge
-                            variant="secondary"
-                            className="gap-1 text-muted-foreground"
-                          >
-                            <TimerOff aria-hidden="true" className="size-3" />
-                            Expired
-                          </Badge>
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span tabIndex={0} className="inline-flex">
+                                <Badge
+                                  variant="secondary"
+                                  className="gap-1 text-muted-foreground"
+                                >
+                                  <TimerOff aria-hidden="true" className="size-3" />
+                                  Expired
+                                </Badge>
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent side="top" className="max-w-xs">
+                              {formatExpiredReason(
+                                item.expired_reason,
+                                Boolean(ttl?.expired),
+                              )}
+                            </TooltipContent>
+                          </Tooltip>
                         ) : (
                           <div className="flex flex-wrap items-center gap-1.5">
                             <Badge
@@ -527,15 +542,23 @@ export function HistoryPanel({
                         {item.file_available &&
                         downloadHref &&
                         !isExpiredCompleted ? (
-                          <Button size="xs" asChild className="gap-1">
-                            <a
-                              href={downloadHref}
-                              download={item.file_name || undefined}
-                              aria-label={`Download ${item.title}`}
-                            >
+                          <Button
+                            type="button"
+                            size="xs"
+                            disabled={isBusy}
+                            onClick={() => onDownloadJob(item)}
+                            aria-label={`Download ${item.title}`}
+                            className="gap-1"
+                          >
+                            {isBusy ? (
+                              <Loader2
+                                aria-hidden="true"
+                                className="size-3 animate-spin"
+                              />
+                            ) : (
                               <Download aria-hidden="true" className="size-3" />
-                              Download
-                            </a>
+                            )}
+                            Download
                           </Button>
                         ) : null}
 

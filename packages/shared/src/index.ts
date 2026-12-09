@@ -20,6 +20,8 @@ export type BatchStatus =
   | "failed"
   | "cancelled";
 
+export type ExpiredReason = "ttl" | "size_limit" | "file_limit" | "missing_file";
+
 export interface Mp4QualityOption {
   quality: string;
   height: number;
@@ -121,6 +123,7 @@ export interface JobResponse {
   file_available: boolean;
   cache_hit: boolean;
   error_message: string | null;
+  expired_reason?: ExpiredReason | null;
   expires_at: string | null;
   created_at: string;
   updated_at: string;
