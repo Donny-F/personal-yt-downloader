@@ -97,10 +97,10 @@ export function Header({
           <BrandLogo />
           <Separator
             orientation="vertical"
-            className="hidden h-4 md:inline-block"
+            className="hidden h-5 data-vertical:self-center md:block"
           />
           <span className="hidden truncate text-xs text-muted-foreground md:inline">
-            MP3 &amp; MP4 Media Workbench
+            MP3 &amp; MP4 YT Downloader
           </span>
         </div>
 

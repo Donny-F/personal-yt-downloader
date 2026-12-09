@@ -18,7 +18,7 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Personal YT Downloader — MP3 & MP4 Media Workbench",
+  title: "Personal YT Downloader — MP3 & MP4",
   description:
     "Inspect YouTube videos and playlists, convert to high-bitrate MP3 or native-resolution MP4 with live SSE progress, and manage your download archive.",
 };

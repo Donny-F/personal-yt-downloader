@@ -354,7 +354,10 @@ export function PlaylistPreviewCard({
               Select all
               {filterQuery.trim() ? " matching" : ""}
             </Label>
-            <Separator orientation="vertical" className="h-4" />
+            <Separator
+              orientation="vertical"
+              className="h-4 data-vertical:self-center"
+            />
             <span className="font-mono text-xs text-muted-foreground tabular-nums">
               {selectedCount} / {eligibleEntries.length} selected
             </span>
