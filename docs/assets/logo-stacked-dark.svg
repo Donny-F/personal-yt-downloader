@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 336" fill="none" role="img" aria-label="Personal YT Downloader">
+  <style>
+    .pytd-sub {
+      font-family: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 24px;
+      font-weight: 500;
+      letter-spacing: 0.42em;
+      fill: #D4D4D8;
+    }
+    .pytd-yt {
+      font-family: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 40px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      fill: #E61919;
+    }
+    .pytd-main {
+      font-family: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 40px;
+      font-weight: 300;
+      letter-spacing: 0.08em;
+      fill: #FAFAFA;
+    }
+  </style>
+  <defs>
+    <clipPath id="pytd-dark-avatar-clip">
+      <circle cx="210" cy="56" r="22.5" />
+    </clipPath>
+  </defs>
+
+  <path
+    d="M306.5 80.2C304.4 71.5 297.2 64.3 288.5 62.2C272.7 57.9 210 57.9 210 57.9C210 57.9 147.3 57.9 131.5 62.2C122.8 64.3 115.6 71.5 113.5 80.2C109.2 96 109.2 129.9 109.2 129.9C109.2 129.9 109.2 163.8 113.5 179.6C115.6 188.3 122.8 195.5 131.5 197.6C147.3 201.9 210 201.9 210 201.9C210 201.9 272.7 201.9 288.5 197.6C297.2 195.5 304.4 188.3 306.5 179.6C310.8 163.8 310.8 129.9 310.8 129.9C310.8 129.9 310.8 96 306.5 80.2Z"
+    fill="#E61919"
+  />
+  <path
+    d="M184.2 59.8H235.8V128H251.1C256.5 128 259.4 134.5 255.7 138.4L214.7 180.8C212.1 183.5 207.9 183.5 205.3 180.8L164.3 138.4C160.6 134.5 163.5 128 168.9 128H184.2V59.8Z"
+    fill="#FFFFFF"
+  />
+  <circle cx="210" cy="56" r="33.2" fill="#E61919" />
+  <circle cx="210" cy="56" r="26.8" fill="#FFFFFF" />
+  <g clip-path="url(#pytd-dark-avatar-clip)" fill="#E61919">
+    <circle cx="210" cy="48.2" r="8.8" />
+    <ellipse cx="210" cy="74.5" rx="18.9" ry="13.8" />
+  </g>
+  <path
+    d="M199.8 109.4C199.8 106.5 203 104.6 205.6 106.1L225.1 117.3C227.7 118.8 227.7 122.5 225.1 124L205.6 135.2C203 136.7 199.8 134.8 199.8 131.9V109.4Z"
+    fill="#E61919"
+  />
+
+  <text x="215" y="254" text-anchor="middle" class="pytd-sub">PERSONAL</text>
+  <text x="210" y="306" text-anchor="middle">
+    <tspan class="pytd-yt">YT</tspan><tspan class="pytd-main"> DOWNLOADER</tspan>
+  </text>
+</svg>

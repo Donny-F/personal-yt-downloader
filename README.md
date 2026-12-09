@@ -1,6 +1,14 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-stacked-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo-stacked-light.svg">
+    <img alt="Personal YT Downloader" src="docs/assets/logo-stacked-light.svg" width="240">
+  </picture>
+</p>
+
 # Personal YouTube Downloader
 
-Full-stack YouTube Downloader API and web workspace (**YT Studio**) built with **FastAPI**, **yt-dlp**, **FFmpeg (bundled fallback included)**, **SQLAlchemy (SQLite by default, PostgreSQL-ready)**, **Next.js (App Router)**, **shadcn/ui**, and **Turborepo**.
+Full-stack YouTube Downloader API and web workspace (**Personal YT Downloader**) built with **FastAPI**, **yt-dlp**, **FFmpeg (bundled fallback included)**, **SQLAlchemy (SQLite by default, PostgreSQL-ready)**, **Next.js (App Router)**, **shadcn/ui**, and **Turborepo**.
 
 ## Quick Start (One-Click — Recommended)
 
