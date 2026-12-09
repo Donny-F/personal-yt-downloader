@@ -614,6 +614,8 @@ class WorkerManager:
 
                 # Check for reusable completed cached file before hitting YouTube
                 cached = await find_cached_job(session, cache_key)
+                if not self._is_current_run(job_id, run_id) or cancel_event.is_set():
+                    return
                 if cached is not None and cached.file_path:
                     now = utcnow()
                     file_path = Path(cached.file_path)
@@ -648,6 +650,12 @@ class WorkerManager:
                 job.error_message = None
                 job.updated_at = utcnow()
                 await session.commit()
+                if not self._is_current_run(job_id, run_id) or cancel_event.is_set():
+                    job.status = "cancelled"
+                    job.stage = "cancelled"
+                    job.updated_at = utcnow()
+                    await session.commit()
+                    return
                 await session.refresh(job)
                 self.publish_job(job)
                 if job.batch_id:

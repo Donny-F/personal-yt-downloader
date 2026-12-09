@@ -54,6 +54,7 @@ class Batch(Base):
     playlist_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     source_url: Mapped[str] = mapped_column(Text, nullable=False)
     title: Mapped[str] = mapped_column(String(512), nullable=False)
+    channel: Mapped[str | None] = mapped_column(String(255), nullable=True)
     media_type: Mapped[str] = mapped_column(String(16), nullable=False)  # "mp3" | "mp4"
     requested_quality: Mapped[str] = mapped_column(String(32), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued", index=True)

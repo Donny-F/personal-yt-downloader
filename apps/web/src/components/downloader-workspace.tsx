@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import type {
   BatchResponse,
   DownloadOption,
+  HistoryBatchSummary,
   InfoMode,
   InfoResponse,
   JobResponse,
@@ -54,7 +55,11 @@ import {
   patchUserPreferences,
   useUserPreferences,
 } from "@/lib/preferences";
-import { formatExpiredReason } from "@/lib/format";
+import {
+  formatExpiredReason,
+  resolveHistoryDateRange,
+  type HistoryDatePreset,
+} from "@/lib/format";
 import { DownloadQueue } from "@/components/download-queue";
 import { Header, type HealthState } from "@/components/header";
 import { HistoryPanel } from "@/components/history-panel";
@@ -173,8 +178,11 @@ export function DownloaderWorkspace() {
     return map;
   }, [personalQueue.batches]);
 
-  // Persistent PostgreSQL history state
+  // Persistent history state
   const [historyItems, setHistoryItems] = React.useState<JobResponse[]>([]);
+  const [historyBatches, setHistoryBatches] = React.useState<
+    Record<string, HistoryBatchSummary>
+  >({});
   const [historyTotal, setHistoryTotal] = React.useState(0);
   const [historyOffset, setHistoryOffset] = React.useState(0);
   const [historySearch, setHistorySearch] = React.useState("");
@@ -182,6 +190,10 @@ export function DownloaderWorkspace() {
     React.useState("");
   const [historyMediaType, setHistoryMediaType] = React.useState("all");
   const [historyStatus, setHistoryStatus] = React.useState("all");
+  const [historyDatePreset, setHistoryDatePreset] =
+    React.useState<HistoryDatePreset>("all");
+  const [historyCustomFrom, setHistoryCustomFrom] = React.useState("");
+  const [historyCustomTo, setHistoryCustomTo] = React.useState("");
   const [isHistoryLoading, setIsHistoryLoading] = React.useState(true);
   const [historyError, setHistoryError] = React.useState<string | null>(null);
   const [historyRefreshTick, setHistoryRefreshTick] = React.useState(0);
@@ -301,15 +313,22 @@ export function DownloaderWorkspace() {
 
     const loadHistory = async () => {
       try {
+        const dateRange = resolveHistoryDateRange(
+          historyDatePreset,
+          historyCustomFrom,
+          historyCustomTo,
+        );
         const res = await getHistory({
           limit: HISTORY_PAGE_SIZE,
           offset: historyOffset,
           media_type: historyMediaType,
           status: historyStatus,
           q: debouncedHistorySearch,
+          ...dateRange,
         });
         if (!active || reqId !== historyReqIdRef.current) return;
         setHistoryItems(res.items);
+        setHistoryBatches(res.batches ?? {});
         setHistoryTotal(res.total);
         setHistoryError(null);
 
@@ -355,6 +374,9 @@ export function DownloaderWorkspace() {
     historyMediaType,
     historyStatus,
     debouncedHistorySearch,
+    historyDatePreset,
+    historyCustomFrom,
+    historyCustomTo,
     historyRefreshTick,
   ]);
 
@@ -1457,7 +1479,7 @@ export function DownloaderWorkspace() {
 
   // Verify batch ZIP availability before triggering a native streaming download
   const handleDownloadBatchZip = React.useCallback(
-    async (batch: BatchResponse) => {
+    async (batch: Pick<BatchResponse, "id" | "title">) => {
       setBatchBusy(batch.id, true);
       try {
         const latest = await getBatch(batch.id);
@@ -1616,6 +1638,27 @@ export function DownloaderWorkspace() {
     setHistoryOffset(0);
   }, []);
 
+  const handleDatePresetChange = React.useCallback(
+    (preset: HistoryDatePreset) => {
+      if (preset !== "custom") {
+        setIsHistoryLoading(true);
+      }
+      setHistoryDatePreset(preset);
+      setHistoryOffset(0);
+    },
+    [],
+  );
+
+  const handleCustomDateRangeChange = React.useCallback(
+    (from: string, to: string) => {
+      setIsHistoryLoading(true);
+      setHistoryCustomFrom(from);
+      setHistoryCustomTo(to);
+      setHistoryOffset(0);
+    },
+    [],
+  );
+
   const handleHistoryOffsetChange = React.useCallback((nextOffset: number) => {
     setIsHistoryLoading(true);
     setHistoryOffset(nextOffset);
@@ -1701,24 +1744,32 @@ export function DownloaderWorkspace() {
 
         <HistoryPanel
           items={historyItems}
+          batches={historyBatches}
           total={historyTotal}
           limit={HISTORY_PAGE_SIZE}
           offset={historyOffset}
           searchQuery={historySearch}
           mediaTypeFilter={historyMediaType}
           statusFilter={historyStatus}
+          datePreset={historyDatePreset}
+          customDateFrom={historyCustomFrom}
+          customDateTo={historyCustomTo}
           isLoading={isHistoryLoading}
           error={historyError}
           busyJobIds={busyJobIds}
+          busyBatchIds={busyBatchIds}
           onSearchChange={setHistorySearch}
           onMediaTypeFilterChange={handleMediaTypeFilterChange}
           onStatusFilterChange={handleStatusFilterChange}
+          onDatePresetChange={handleDatePresetChange}
+          onCustomDateRangeChange={handleCustomDateRangeChange}
           onOffsetChange={handleHistoryOffsetChange}
           onRefresh={() => {
             triggerHistoryRefresh(true);
             void syncCompletedQueueItems();
           }}
           onDownloadJob={(job) => void handleDownloadJob(job)}
+          onDownloadBatchZip={(batch) => void handleDownloadBatchZip(batch)}
           onRetryJob={(id) => void handleRetryJob(id)}
           onDeleteJob={(id) => void handleDeleteHistoryJob(id)}
         />

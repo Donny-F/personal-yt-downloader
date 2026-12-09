@@ -3,12 +3,16 @@
 import * as React from "react";
 import {
   AlertCircle,
+  Archive,
+  Calendar,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
   Film,
   History,
+  ListVideo,
   Loader2,
   Music,
   RefreshCw,
@@ -20,15 +24,22 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { formatBytes, type JobResponse } from "@yt-downloader/shared";
+import {
+  formatBytes,
+  type HistoryBatchSummary,
+  type JobResponse,
+} from "@yt-downloader/shared";
 import { resolveFileUrl } from "@/lib/api";
 import {
+  formatCustomDateRangeLabel,
   formatExactTimestamp,
   formatExpiredReason,
   formatQualityDisplay,
   formatRelativeTime,
   formatRemainingTtl,
+  resolveYouTubePlaylistUrl,
   resolveYouTubeVideoUrl,
+  type HistoryDatePreset,
 } from "@/lib/format";
 import { useNow } from "@/lib/hooks";
 import { InfoTooltip } from "@/components/info-tooltip";
@@ -39,6 +50,11 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import {
   Select,
   SelectContent,
@@ -64,66 +80,477 @@ import {
 
 interface HistoryPanelProps {
   items: JobResponse[];
+  batches: Record<string, HistoryBatchSummary>;
   total: number;
   limit: number;
   offset: number;
   searchQuery: string;
   mediaTypeFilter: string;
   statusFilter: string;
+  datePreset: HistoryDatePreset;
+  customDateFrom: string;
+  customDateTo: string;
   isLoading: boolean;
   error: string | null;
   busyJobIds: Set<string>;
+  busyBatchIds: Set<string>;
   onSearchChange: (q: string) => void;
   onMediaTypeFilterChange: (value: string) => void;
   onStatusFilterChange: (value: string) => void;
+  onDatePresetChange: (preset: HistoryDatePreset) => void;
+  onCustomDateRangeChange: (from: string, to: string) => void;
   onOffsetChange: (offset: number) => void;
   onRefresh: () => void;
   onDownloadJob: (job: JobResponse) => void;
+  onDownloadBatchZip: (batch: HistoryBatchSummary) => void;
   onRetryJob: (jobId: string) => void;
   onDeleteJob: (jobId: string) => void;
 }
 
+type HistoryDisplayGroup =
+  | { kind: "single"; job: JobResponse }
+  | { kind: "batch"; batch: HistoryBatchSummary; jobs: JobResponse[] };
+
+function groupHistoryItems(
+  items: JobResponse[],
+  batches: Record<string, HistoryBatchSummary>,
+): HistoryDisplayGroup[] {
+  const groups: HistoryDisplayGroup[] = [];
+  const batchGroupsById = new Map<
+    string,
+    Extract<HistoryDisplayGroup, { kind: "batch" }>
+  >();
+
+  for (const job of items) {
+    const batch = job.batch_id ? batches[job.batch_id] : undefined;
+    if (!batch) {
+      groups.push({ kind: "single", job });
+      continue;
+    }
+    const existing = batchGroupsById.get(batch.id);
+    if (existing) {
+      existing.jobs.push(job);
+    } else {
+      const nextGroup: Extract<HistoryDisplayGroup, { kind: "batch" }> = {
+        kind: "batch",
+        batch,
+        jobs: [job],
+      };
+      batchGroupsById.set(batch.id, nextGroup);
+      groups.push(nextGroup);
+    }
+  }
+
+  return groups;
+}
+
 export function HistoryPanel({
   items,
+  batches,
   total,
   limit,
   offset,
   searchQuery,
   mediaTypeFilter,
   statusFilter,
+  datePreset,
+  customDateFrom,
+  customDateTo,
   isLoading,
   error,
   busyJobIds,
+  busyBatchIds,
   onSearchChange,
   onMediaTypeFilterChange,
   onStatusFilterChange,
+  onDatePresetChange,
+  onCustomDateRangeChange,
   onOffsetChange,
   onRefresh,
   onDownloadJob,
+  onDownloadBatchZip,
   onRetryJob,
   onDeleteJob,
 }: HistoryPanelProps) {
   const searchInputId = React.useId();
   const formatSelectId = React.useId();
   const statusSelectId = React.useId();
+  const dateSelectId = React.useId();
+  const customFromId = React.useId();
+  const customToId = React.useId();
   const nowMs = useNow();
+
+  // Playlist accordions start open by default; track only manually collapsed batch IDs
+  const [collapsedBatchIds, setCollapsedBatchIds] = React.useState<Set<string>>(
+    () => new Set(),
+  );
+  const [customPopoverOpen, setCustomPopoverOpen] = React.useState(false);
+  const [draftFrom, setDraftFrom] = React.useState(customDateFrom);
+  const [draftTo, setDraftTo] = React.useState(customDateTo);
+
+  const toggleBatchAccordion = (batchId: string) => {
+    setCollapsedBatchIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(batchId)) {
+        next.delete(batchId);
+      } else {
+        next.add(batchId);
+      }
+      return next;
+    });
+  };
+
+  const handleDatePresetSelect = (value: string) => {
+    const nextPreset = value as HistoryDatePreset;
+    onDatePresetChange(nextPreset);
+    if (nextPreset === "custom") {
+      setDraftFrom(customDateFrom);
+      setDraftTo(customDateTo);
+      setCustomPopoverOpen(true);
+    } else {
+      setCustomPopoverOpen(false);
+    }
+  };
+
+  const handleCustomPopoverOpenChange = (open: boolean) => {
+    if (open) {
+      setDraftFrom(customDateFrom);
+      setDraftTo(customDateTo);
+    }
+    setCustomPopoverOpen(open);
+  };
+
+  const isCustomRangeInvalid = Boolean(
+    draftFrom && draftTo && draftFrom > draftTo,
+  );
+
+  const handleApplyCustomRange = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (isCustomRangeInvalid) return;
+    onCustomDateRangeChange(draftFrom, draftTo);
+    setCustomPopoverOpen(false);
+  };
+
+  const handleClearCustomRange = () => {
+    setDraftFrom("");
+    setDraftTo("");
+    onCustomDateRangeChange("", "");
+    onDatePresetChange("all");
+    setCustomPopoverOpen(false);
+  };
 
   const hasActiveFilters =
     Boolean(searchQuery.trim()) ||
     mediaTypeFilter !== "all" ||
-    statusFilter !== "all";
+    statusFilter !== "all" ||
+    datePreset !== "all";
 
   const handleResetFilters = () => {
     onSearchChange("");
     onMediaTypeFilterChange("all");
     onStatusFilterChange("all");
+    onCustomDateRangeChange("", "");
+    onDatePresetChange("all");
     onOffsetChange(0);
+    setCustomPopoverOpen(false);
   };
+
+  const displayGroups = React.useMemo(
+    () => groupHistoryItems(items, batches),
+    [items, batches],
+  );
 
   const rangeStart = total === 0 ? 0 : offset + 1;
   const rangeEnd = Math.min(offset + items.length, total);
   const canPrev = offset > 0;
   const canNext = offset + limit < total;
+
+  const renderJobRow = (item: JobResponse, nested = false) => {
+    const quality = formatQualityDisplay(
+      item.requested_quality,
+      item.matched_quality,
+    );
+    const downloadHref = resolveFileUrl(item.download_url);
+    const youtubeHref = resolveYouTubeVideoUrl(item.source_url, item.video_id);
+    const ttl =
+      nowMs != null ? formatRemainingTtl(item.expires_at, nowMs) : null;
+    const isExpiredCompleted =
+      item.status === "completed" &&
+      (!item.file_available || Boolean(ttl?.expired));
+    const canRequeue =
+      isExpiredCompleted ||
+      item.status === "failed" ||
+      item.status === "cancelled";
+    const isBusy = busyJobIds.has(item.id);
+
+    return (
+      <TableRow
+        key={item.id}
+        className={nested ? "bg-muted/10 hover:bg-muted/30" : undefined}
+      >
+        <TableCell
+          className={`max-w-[320px] ${
+            nested
+              ? "border-l-2 border-l-primary/35 pl-7 sm:pl-9"
+              : "pl-4"
+          }`}
+        >
+          <div className="flex items-center gap-3">
+            {youtubeHref ? (
+              <a
+                href={youtubeHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`Open ${item.title} on YouTube`}
+                title="Open on YouTube"
+                className="group/thumb relative block h-9 w-16 shrink-0 overflow-hidden rounded bg-muted ring-1 ring-border transition hover:ring-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {item.thumbnail ? (
+                  <img
+                    src={item.thumbnail}
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                    className="size-full object-cover transition-transform duration-150 group-hover/thumb:scale-105"
+                  />
+                ) : (
+                  <div className="flex size-full items-center justify-center text-muted-foreground transition-colors group-hover/thumb:text-foreground">
+                    {item.media_type === "mp3" ? (
+                      <Music aria-hidden="true" className="size-3.5" />
+                    ) : (
+                      <Film aria-hidden="true" className="size-3.5" />
+                    )}
+                  </div>
+                )}
+              </a>
+            ) : (
+              <div className="relative h-9 w-16 shrink-0 overflow-hidden rounded bg-muted ring-1 ring-border">
+                {item.thumbnail ? (
+                  <img
+                    src={item.thumbnail}
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                    className="size-full object-cover"
+                  />
+                ) : (
+                  <div className="flex size-full items-center justify-center text-muted-foreground">
+                    {item.media_type === "mp3" ? (
+                      <Music aria-hidden="true" className="size-3.5" />
+                    ) : (
+                      <Film aria-hidden="true" className="size-3.5" />
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="flex min-w-0">
+                {youtubeHref ? (
+                  <a
+                    href={youtubeHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={item.title}
+                    className="truncate rounded-xs text-sm font-medium text-foreground underline-offset-2 transition-colors hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {item.title}
+                  </a>
+                ) : (
+                  <p
+                    className="truncate text-sm font-medium text-foreground"
+                    title={item.title}
+                  >
+                    {item.title}
+                  </p>
+                )}
+              </div>
+              <p className="truncate text-xs text-muted-foreground">
+                {item.channel || item.video_id}
+              </p>
+            </div>
+          </div>
+        </TableCell>
+
+        <TableCell>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge
+              variant="outline"
+              className="h-5 gap-1 font-mono text-[10px] uppercase"
+            >
+              {item.media_type === "mp3" ? (
+                <Music aria-hidden="true" className="size-2.5" />
+              ) : (
+                <Video aria-hidden="true" className="size-2.5" />
+              )}
+              {item.media_type}
+            </Badge>
+            <Badge
+              variant="secondary"
+              className="h-5 font-mono text-[10px] tabular-nums"
+            >
+              {quality.label}
+            </Badge>
+            {item.cache_hit ? (
+              <InfoTooltip
+                side="top"
+                content="Served instantly from cached output"
+              >
+                <button
+                  type="button"
+                  aria-label="Cache hit details"
+                  className="inline-flex cursor-pointer items-center rounded-sm text-status-success focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Zap aria-hidden="true" className="size-3.5" />
+                </button>
+              </InfoTooltip>
+            ) : null}
+          </div>
+        </TableCell>
+
+        <TableCell className="font-mono text-xs text-muted-foreground tabular-nums">
+          {formatBytes(item.file_size)}
+        </TableCell>
+
+        <TableCell>
+          {item.status === "completed" ? (
+            isExpiredCompleted ? (
+              <InfoTooltip
+                side="top"
+                content={formatExpiredReason(
+                  item.expired_reason,
+                  Boolean(ttl?.expired),
+                )}
+              >
+                <button
+                  type="button"
+                  aria-label="Expired status details"
+                  className="inline-flex cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Badge
+                    variant="secondary"
+                    className="gap-1 text-muted-foreground transition-colors hover:bg-secondary/80"
+                  >
+                    <TimerOff aria-hidden="true" className="size-3" />
+                    Expired
+                  </Badge>
+                </button>
+              </InfoTooltip>
+            ) : (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge
+                  variant="outline"
+                  className="gap-1 border-status-success/40 bg-status-success/10 text-status-success"
+                >
+                  <CheckCircle2 aria-hidden="true" className="size-3" />
+                  Ready
+                </Badge>
+                {ttl ? (
+                  <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                    {ttl.label}
+                  </span>
+                ) : null}
+              </div>
+            )
+          ) : item.status === "failed" && item.error_message ? (
+            <InfoTooltip side="top" content={item.error_message}>
+              <button
+                type="button"
+                aria-label="Failure details"
+                className="inline-flex cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <JobStatusBadge status={item.status} />
+              </button>
+            </InfoTooltip>
+          ) : (
+            <JobStatusBadge status={item.status} />
+          )}
+        </TableCell>
+
+        <TableCell className="text-xs text-muted-foreground tabular-nums">
+          <InfoTooltip
+            side="top"
+            content={formatExactTimestamp(item.created_at)}
+          >
+            <button
+              type="button"
+              className="cursor-pointer rounded-sm text-left underline decoration-muted-foreground/40 decoration-dotted underline-offset-2 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {nowMs != null
+                ? formatRelativeTime(item.created_at, nowMs)
+                : "—"}
+            </button>
+          </InfoTooltip>
+        </TableCell>
+
+        <TableCell className="pr-4 text-right">
+          <div className="flex items-center justify-end gap-1.5">
+            {item.file_available && downloadHref && !isExpiredCompleted ? (
+              <Button
+                type="button"
+                size="xs"
+                disabled={isBusy}
+                onClick={() => onDownloadJob(item)}
+                aria-label={`Download ${item.title}`}
+                className="gap-1"
+              >
+                {isBusy ? (
+                  <Loader2
+                    aria-hidden="true"
+                    className="size-3 animate-spin"
+                  />
+                ) : (
+                  <Download aria-hidden="true" className="size-3" />
+                )}
+                Download
+              </Button>
+            ) : null}
+
+            {canRequeue ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={isBusy}
+                onClick={() => onRetryJob(item.id)}
+                aria-label={`${
+                  isExpiredCompleted ? "Re-queue" : "Retry"
+                } ${item.title}`}
+                className="gap-1"
+              >
+                {isBusy ? (
+                  <Loader2
+                    aria-hidden="true"
+                    className="size-3 animate-spin"
+                  />
+                ) : (
+                  <RotateCcw aria-hidden="true" className="size-3" />
+                )}
+                {isExpiredCompleted ? "Re-queue" : "Retry"}
+              </Button>
+            ) : null}
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  disabled={isBusy}
+                  onClick={() => onDeleteJob(item.id)}
+                  aria-label={`Delete ${item.title} from history`}
+                  className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                >
+                  <Trash2 aria-hidden="true" className="size-3.5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="top">Remove from history</TooltipContent>
+            </Tooltip>
+          </div>
+        </TableCell>
+      </TableRow>
+    );
+  };
 
   return (
     <section className="space-y-3">
@@ -161,7 +588,7 @@ export function HistoryPanel({
         <CardContent>
           <search
             aria-label="Filter download history"
-            className="flex flex-col gap-2.5 md:flex-row md:items-center"
+            className="flex flex-col gap-2.5 lg:flex-row lg:items-center"
           >
             <div className="relative flex-1">
               <Search
@@ -169,14 +596,14 @@ export function HistoryPanel({
                 className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
               />
               <Label htmlFor={searchInputId} className="sr-only">
-                Search history by title or channel
+                Search history by title, playlist, or channel
               </Label>
               <Input
                 id={searchInputId}
                 type="search"
                 value={searchQuery}
                 onChange={(e) => onSearchChange(e.target.value)}
-                placeholder="Search title or channel..."
+                placeholder="Search title, playlist, or channel..."
                 className="h-8 pr-8 pl-8 text-sm"
               />
               {searchQuery ? (
@@ -205,7 +632,10 @@ export function HistoryPanel({
                   value={mediaTypeFilter}
                   onValueChange={onMediaTypeFilterChange}
                 >
-                  <SelectTrigger id={formatSelectId} className="h-8 w-28 text-xs">
+                  <SelectTrigger
+                    id={formatSelectId}
+                    className="h-8 w-28 text-xs"
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent position="popper">
@@ -227,7 +657,10 @@ export function HistoryPanel({
                   value={statusFilter}
                   onValueChange={onStatusFilterChange}
                 >
-                  <SelectTrigger id={statusSelectId} className="h-8 w-32 text-xs">
+                  <SelectTrigger
+                    id={statusSelectId}
+                    className="h-8 w-32 text-xs"
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent position="popper">
@@ -240,6 +673,133 @@ export function HistoryPanel({
                     <SelectItem value="cancelled">Cancelled</SelectItem>
                   </SelectContent>
                 </Select>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <Label
+                  htmlFor={dateSelectId}
+                  className="text-xs text-muted-foreground"
+                >
+                  Date
+                </Label>
+                <Select
+                  value={datePreset}
+                  onValueChange={handleDatePresetSelect}
+                >
+                  <SelectTrigger
+                    id={dateSelectId}
+                    className="h-8 w-36 text-xs"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent position="popper">
+                    <SelectItem value="all">All time</SelectItem>
+                    <SelectItem value="today">Today</SelectItem>
+                    <SelectItem value="yesterday">Yesterday</SelectItem>
+                    <SelectItem value="last_7_days">Last 7 days</SelectItem>
+                    <SelectItem value="last_30_days">Last 30 days</SelectItem>
+                    <SelectItem value="older_than_30_days">
+                      Older than 30 days
+                    </SelectItem>
+                    <SelectItem value="custom">Custom range...</SelectItem>
+                  </SelectContent>
+                </Select>
+
+                {datePreset === "custom" ? (
+                  <Popover
+                    open={customPopoverOpen}
+                    onOpenChange={handleCustomPopoverOpenChange}
+                  >
+                    <PopoverTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-8 gap-1.5 px-2.5 text-xs font-normal"
+                      >
+                        <Calendar
+                          aria-hidden="true"
+                          className="size-3.5 text-muted-foreground"
+                        />
+                        {formatCustomDateRangeLabel(
+                          customDateFrom,
+                          customDateTo,
+                        )}
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent align="end" className="w-72 p-3.5">
+                      <form
+                        onSubmit={handleApplyCustomRange}
+                        className="space-y-3"
+                      >
+                        <div className="space-y-0.5">
+                          <p className="text-xs font-medium text-foreground">
+                            Custom date range
+                          </p>
+                          <p className="text-[11px] text-muted-foreground">
+                            Uses your device&apos;s local timezone.
+                          </p>
+                        </div>
+
+                        <div className="grid gap-2.5">
+                          <div className="space-y-1">
+                            <Label htmlFor={customFromId} className="text-xs">
+                              From
+                            </Label>
+                            <Input
+                              id={customFromId}
+                              type="date"
+                              value={draftFrom}
+                              max={draftTo || undefined}
+                              onChange={(e) => setDraftFrom(e.target.value)}
+                              className="h-8 text-xs"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <Label htmlFor={customToId} className="text-xs">
+                              To
+                            </Label>
+                            <Input
+                              id={customToId}
+                              type="date"
+                              value={draftTo}
+                              min={draftFrom || undefined}
+                              onChange={(e) => setDraftTo(e.target.value)}
+                              className="h-8 text-xs"
+                            />
+                          </div>
+                        </div>
+
+                        {isCustomRangeInvalid ? (
+                          <p
+                            role="alert"
+                            className="text-xs text-destructive"
+                          >
+                            Start date must be on or before end date.
+                          </p>
+                        ) : null}
+
+                        <div className="flex items-center justify-between gap-2 pt-1">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            onClick={handleClearCustomRange}
+                          >
+                            Clear
+                          </Button>
+                          <Button
+                            type="submit"
+                            size="xs"
+                            disabled={isCustomRangeInvalid}
+                          >
+                            Apply
+                          </Button>
+                        </div>
+                      </form>
+                    </PopoverContent>
+                  </Popover>
+                ) : null}
               </div>
 
               {hasActiveFilters ? (
@@ -357,7 +917,7 @@ export function HistoryPanel({
                     </p>
                     <p className="max-w-sm text-xs whitespace-normal text-muted-foreground">
                       {hasActiveFilters
-                        ? "Try adjusting your search query, format, or status filter."
+                        ? "Try adjusting your search query, format, status, or date filter."
                         : "Completed, failed, and cached conversions persist here with file expiration tracking."}
                     </p>
                     {hasActiveFilters ? (
@@ -375,290 +935,139 @@ export function HistoryPanel({
                 </TableCell>
               </TableRow>
             ) : (
-              items.map((item) => {
-                const quality = formatQualityDisplay(
-                  item.requested_quality,
-                  item.matched_quality,
+              displayGroups.map((group) => {
+                if (group.kind === "single") {
+                  return renderJobRow(group.job, false);
+                }
+
+                const { batch, jobs: batchJobs } = group;
+                const isOpen = !collapsedBatchIds.has(batch.id);
+                const playlistHref = resolveYouTubePlaylistUrl(
+                  batch.source_url,
+                  batch.playlist_id,
                 );
-                const downloadHref = resolveFileUrl(item.download_url);
-                const youtubeHref = resolveYouTubeVideoUrl(
-                  item.source_url,
-                  item.video_id,
-                );
-                const ttl =
-                  nowMs != null
-                    ? formatRemainingTtl(item.expires_at, nowMs)
-                    : null;
-                const isExpiredCompleted =
-                  item.status === "completed" &&
-                  (!item.file_available || Boolean(ttl?.expired));
-                const canRequeue =
-                  isExpiredCompleted ||
-                  item.status === "failed" ||
-                  item.status === "cancelled";
-                const isBusy = busyJobIds.has(item.id);
+                const zipHref = resolveFileUrl(batch.zip_download_url);
+                const isBatchBusy = busyBatchIds.has(batch.id);
+                const showingSubset = batchJobs.length < batch.total_items;
 
                 return (
-                  <TableRow key={item.id}>
-                    <TableCell className="max-w-[320px] pl-4">
-                      <div className="flex items-center gap-3">
-                        {youtubeHref ? (
-                          <a
-                            href={youtubeHref}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            aria-label={`Open ${item.title} on YouTube`}
-                            title="Open on YouTube"
-                            className="group/thumb relative block h-9 w-16 shrink-0 overflow-hidden rounded bg-muted ring-1 ring-border transition hover:ring-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          >
-                            {item.thumbnail ? (
-                              <img
-                                src={item.thumbnail}
-                                alt=""
-                                loading="lazy"
-                                decoding="async"
-                                className="size-full object-cover transition-transform duration-150 group-hover/thumb:scale-105"
-                              />
-                            ) : (
-                              <div className="flex size-full items-center justify-center text-muted-foreground transition-colors group-hover/thumb:text-foreground">
-                                {item.media_type === "mp3" ? (
-                                  <Music aria-hidden="true" className="size-3.5" />
-                                ) : (
-                                  <Film aria-hidden="true" className="size-3.5" />
-                                )}
-                              </div>
-                            )}
-                          </a>
-                        ) : (
-                          <div className="relative h-9 w-16 shrink-0 overflow-hidden rounded bg-muted ring-1 ring-border">
-                            {item.thumbnail ? (
-                              <img
-                                src={item.thumbnail}
-                                alt=""
-                                loading="lazy"
-                                decoding="async"
-                                className="size-full object-cover"
-                              />
-                            ) : (
-                              <div className="flex size-full items-center justify-center text-muted-foreground">
-                                {item.media_type === "mp3" ? (
-                                  <Music aria-hidden="true" className="size-3.5" />
-                                ) : (
-                                  <Film aria-hidden="true" className="size-3.5" />
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="flex min-w-0">
-                            {youtubeHref ? (
-                              <a
-                                href={youtubeHref}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                title={item.title}
-                                className="truncate rounded-xs text-sm font-medium text-foreground underline-offset-2 transition-colors hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                              >
-                                {item.title}
-                              </a>
-                            ) : (
-                              <p
-                                className="truncate text-sm font-medium text-foreground"
-                                title={item.title}
-                              >
-                                {item.title}
-                              </p>
-                            )}
-                          </div>
-                          <p className="truncate text-xs text-muted-foreground">
-                            {item.channel || item.video_id}
-                          </p>
-                        </div>
-                      </div>
-                    </TableCell>
-
-                    <TableCell>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge
-                          variant="outline"
-                          className="h-5 gap-1 font-mono text-[10px] uppercase"
-                        >
-                          {item.media_type === "mp3" ? (
-                            <Music aria-hidden="true" className="size-2.5" />
-                          ) : (
-                            <Video aria-hidden="true" className="size-2.5" />
-                          )}
-                          {item.media_type}
-                        </Badge>
-                        <Badge
-                          variant="secondary"
-                          className="h-5 font-mono text-[10px] tabular-nums"
-                        >
-                          {quality.label}
-                        </Badge>
-                        {item.cache_hit ? (
-                          <InfoTooltip
-                            side="top"
-                            content="Served instantly from cached output"
-                          >
-                            <button
-                              type="button"
-                              aria-label="Cache hit details"
-                              className="inline-flex cursor-pointer items-center rounded-sm text-status-success focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                            >
-                              <Zap aria-hidden="true" className="size-3.5" />
-                            </button>
-                          </InfoTooltip>
-                        ) : null}
-                      </div>
-                    </TableCell>
-
-                    <TableCell className="font-mono text-xs text-muted-foreground tabular-nums">
-                      {formatBytes(item.file_size)}
-                    </TableCell>
-
-                    <TableCell>
-                      {item.status === "completed" ? (
-                        isExpiredCompleted ? (
-                          <InfoTooltip
-                            side="top"
-                            content={formatExpiredReason(
-                              item.expired_reason,
-                              Boolean(ttl?.expired),
-                            )}
-                          >
-                            <button
-                              type="button"
-                              aria-label="Expired status details"
-                              className="inline-flex cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                            >
-                              <Badge
-                                variant="secondary"
-                                className="gap-1 text-muted-foreground transition-colors hover:bg-secondary/80"
-                              >
-                                <TimerOff aria-hidden="true" className="size-3" />
-                                Expired
-                              </Badge>
-                            </button>
-                          </InfoTooltip>
-                        ) : (
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <Badge
-                              variant="outline"
-                              className="gap-1 border-status-success/40 bg-status-success/10 text-status-success"
-                            >
-                              <CheckCircle2 aria-hidden="true" className="size-3" />
-                              Ready
-                            </Badge>
-                            {ttl ? (
-                              <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                                {ttl.label}
-                              </span>
-                            ) : null}
-                          </div>
-                        )
-                      ) : item.status === "failed" && item.error_message ? (
-                        <InfoTooltip side="top" content={item.error_message}>
-                          <button
-                            type="button"
-                            aria-label="Failure details"
-                            className="inline-flex cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          >
-                            <JobStatusBadge status={item.status} />
-                          </button>
-                        </InfoTooltip>
-                      ) : (
-                        <JobStatusBadge status={item.status} />
-                      )}
-                    </TableCell>
-
-                    <TableCell className="text-xs text-muted-foreground tabular-nums">
-                      <InfoTooltip
-                        side="top"
-                        content={formatExactTimestamp(item.created_at)}
-                      >
-                        <button
-                          type="button"
-                          className="cursor-pointer rounded-sm text-left underline decoration-muted-foreground/40 decoration-dotted underline-offset-2 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        >
-                          {nowMs != null
-                            ? formatRelativeTime(item.created_at, nowMs)
-                            : "—"}
-                        </button>
-                      </InfoTooltip>
-                    </TableCell>
-
-                    <TableCell className="pr-4 text-right">
-                      <div className="flex items-center justify-end gap-1.5">
-                        {item.file_available &&
-                        downloadHref &&
-                        !isExpiredCompleted ? (
-                          <Button
-                            type="button"
-                            size="xs"
-                            disabled={isBusy}
-                            onClick={() => onDownloadJob(item)}
-                            aria-label={`Download ${item.title}`}
-                            className="gap-1"
-                          >
-                            {isBusy ? (
-                              <Loader2
-                                aria-hidden="true"
-                                className="size-3 animate-spin"
-                              />
-                            ) : (
-                              <Download aria-hidden="true" className="size-3" />
-                            )}
-                            Download
-                          </Button>
-                        ) : null}
-
-                        {canRequeue ? (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            disabled={isBusy}
-                            onClick={() => onRetryJob(item.id)}
-                            aria-label={`${
-                              isExpiredCompleted ? "Re-queue" : "Retry"
-                            } ${item.title}`}
-                            className="gap-1"
-                          >
-                            {isBusy ? (
-                              <Loader2
-                                aria-hidden="true"
-                                className="size-3 animate-spin"
-                              />
-                            ) : (
-                              <RotateCcw aria-hidden="true" className="size-3" />
-                            )}
-                            {isExpiredCompleted ? "Re-queue" : "Retry"}
-                          </Button>
-                        ) : null}
-
-                        <Tooltip>
-                          <TooltipTrigger asChild>
+                  <React.Fragment key={`batch-group-${batch.id}`}>
+                    <TableRow className="bg-muted/35 hover:bg-muted/50">
+                      <TableCell colSpan={6} className="px-4 py-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-1 items-center gap-2">
                             <Button
                               type="button"
                               variant="ghost"
                               size="icon-xs"
-                              disabled={isBusy}
-                              onClick={() => onDeleteJob(item.id)}
-                              aria-label={`Delete ${item.title} from history`}
-                              className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                              onClick={() => toggleBatchAccordion(batch.id)}
+                              aria-expanded={isOpen}
+                              aria-label={`${isOpen ? "Collapse" : "Expand"} playlist ${batch.title}`}
+                              className="shrink-0 text-muted-foreground hover:text-foreground"
                             >
-                              <Trash2 aria-hidden="true" className="size-3.5" />
+                              <ChevronDown
+                                aria-hidden="true"
+                                className={`size-4 transition-transform duration-150 ${
+                                  isOpen ? "" : "-rotate-90"
+                                }`}
+                              />
                             </Button>
-                          </TooltipTrigger>
-                          <TooltipContent side="top">
-                            Remove from history
-                          </TooltipContent>
-                        </Tooltip>
-                      </div>
-                    </TableCell>
-                  </TableRow>
+
+                            <ListVideo
+                              aria-hidden="true"
+                              className="size-4 shrink-0 text-primary"
+                            />
+
+                            <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                              {playlistHref ? (
+                                <a
+                                  href={playlistHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={batch.title}
+                                  className="truncate rounded-xs text-sm font-semibold text-foreground underline-offset-2 transition-colors hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                >
+                                  {batch.title}
+                                </a>
+                              ) : (
+                                <span
+                                  className="truncate text-sm font-semibold text-foreground"
+                                  title={batch.title}
+                                >
+                                  {batch.title}
+                                </span>
+                              )}
+
+                              {batch.channel ? (
+                                <span className="truncate text-xs text-muted-foreground">
+                                  by {batch.channel}
+                                </span>
+                              ) : null}
+                            </div>
+
+                            <Badge
+                              variant="secondary"
+                              className="h-5 shrink-0 font-mono text-[10px] tabular-nums"
+                            >
+                              {showingSubset
+                                ? `${batchJobs.length} of ${batch.total_items} tracks`
+                                : `${batchJobs.length} ${
+                                    batchJobs.length === 1 ? "track" : "tracks"
+                                  }`}
+                            </Badge>
+
+                            <Badge
+                              variant="outline"
+                              className="hidden h-5 shrink-0 font-mono text-[10px] uppercase sm:inline-flex"
+                            >
+                              {batch.media_type} {batch.requested_quality}
+                            </Badge>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {batch.zip_ready && zipHref ? (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                disabled={isBatchBusy}
+                                onClick={() => onDownloadBatchZip(batch)}
+                                aria-label={`Download ZIP for ${batch.title}`}
+                                className="gap-1"
+                              >
+                                {isBatchBusy ? (
+                                  <Loader2
+                                    aria-hidden="true"
+                                    className="size-3 animate-spin"
+                                  />
+                                ) : (
+                                  <Archive
+                                    aria-hidden="true"
+                                    className="size-3"
+                                  />
+                                )}
+                                ZIP
+                              </Button>
+                            ) : null}
+
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => toggleBatchAccordion(batch.id)}
+                              className="text-xs text-muted-foreground hover:text-foreground"
+                            >
+                              {isOpen ? "Hide" : "Show"}
+                            </Button>
+                          </div>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+
+                    {isOpen
+                      ? batchJobs.map((job) => renderJobRow(job, true))
+                      : null}
+                  </React.Fragment>
                 );
               })
             )}

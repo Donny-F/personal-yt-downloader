@@ -100,8 +100,12 @@ async def get_db() -> AsyncIterator[AsyncSession]:
 def ensure_schema_columns(connection: Connection) -> None:
     """Backfill additive nullable columns on existing create_all-managed DBs (SQLite & Postgres)."""
     inspector = inspect(connection)
-    if "jobs" not in inspector.get_table_names():
-        return
-    job_columns = {col["name"] for col in inspector.get_columns("jobs")}
-    if "expired_reason" not in job_columns:
-        connection.execute(text("ALTER TABLE jobs ADD COLUMN expired_reason VARCHAR(32)"))
+    tables = set(inspector.get_table_names())
+    if "jobs" in tables:
+        job_columns = {col["name"] for col in inspector.get_columns("jobs")}
+        if "expired_reason" not in job_columns:
+            connection.execute(text("ALTER TABLE jobs ADD COLUMN expired_reason VARCHAR(32)"))
+    if "batches" in tables:
+        batch_columns = {col["name"] for col in inspector.get_columns("batches")}
+        if "channel" not in batch_columns:
+            connection.execute(text("ALTER TABLE batches ADD COLUMN channel VARCHAR(255)"))

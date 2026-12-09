@@ -124,6 +124,7 @@ def test_alembic_migrations_compile_offline_for_both_dialects(
     assert "CREATE TABLE batches" in up_sql
     assert "CREATE TABLE jobs" in up_sql
     assert "expired_reason" in up_sql
+    assert "channel" in up_sql
     assert expected_json_type in up_sql
 
     down_buf = io.StringIO()
@@ -168,6 +169,9 @@ def test_ensure_schema_columns_backfills_legacy_db_and_alembic_stays_idempotent(
                 cols = (await conn.execute(text("PRAGMA table_info(jobs)"))).fetchall()
                 col_names = {row[1] for row in cols}
                 assert "expired_reason" in col_names
+                batch_cols = (await conn.execute(text("PRAGMA table_info(batches)"))).fetchall()
+                batch_col_names = {row[1] for row in batch_cols}
+                assert "channel" in batch_col_names
         finally:
             await engine.dispose()
 

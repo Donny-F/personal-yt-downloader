@@ -113,6 +113,7 @@ async def create_batch(
         playlist_id=playlist_info.playlist_id,
         source_url=playlist_info.url,
         title=playlist_info.title,
+        channel=playlist_info.channel,
         media_type=payload.option.type,
         requested_quality=payload.option.quality,
         status="queued",
