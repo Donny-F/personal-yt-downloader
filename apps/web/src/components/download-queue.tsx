@@ -665,7 +665,7 @@ function BatchCard({
               ) : null}
             </div>
 
-            <CardTitle className="flex min-w-0 text-sm font-semibold sm:text-base">
+            <CardTitle className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-sm font-semibold sm:text-base">
               {playlistHref ? (
                 <a
                   href={playlistHref}
@@ -681,6 +681,11 @@ function BatchCard({
                   {batch.title}
                 </span>
               )}
+              {batch.channel ? (
+                <span className="truncate text-xs font-normal text-muted-foreground">
+                  by {batch.channel}
+                </span>
+              ) : null}
             </CardTitle>
 
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs text-muted-foreground tabular-nums">

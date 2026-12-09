@@ -135,6 +135,7 @@ export interface BatchResponse {
   playlist_id: string | null;
   source_url: string;
   title: string;
+  channel: string | null;
   media_type: MediaType;
   requested_quality: string;
   status: BatchStatus;
@@ -149,9 +150,27 @@ export interface BatchResponse {
   updated_at: string;
 }
 
+export interface HistoryBatchSummary {
+  id: string;
+  playlist_id: string | null;
+  source_url: string;
+  title: string;
+  channel: string | null;
+  media_type: MediaType;
+  requested_quality: string;
+  status: BatchStatus;
+  total_items: number;
+  completed_items: number;
+  failed_items: number;
+  zip_ready: boolean;
+  zip_download_url: string | null;
+  created_at: string;
+}
+
 export interface HistoryResponse {
   items: JobResponse[];
   total: number;
+  batches?: Record<string, HistoryBatchSummary>;
 }
 
 export const MP3_QUALITIES: Mp3Quality[] = [

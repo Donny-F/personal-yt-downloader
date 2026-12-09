@@ -1826,3 +1826,142 @@ async def test_cancel_batch_and_retry_failed_batch_jobs(
     # Retrying again when all succeeded -> 409
     retry_again = await client.post(f"/api/v1/batches/{batch_id}/retry-failed")
     assert retry_again.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_history_date_filters_and_batch_summaries(
+    client: httpx.AsyncClient,
+    db_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    now = utcnow()
+    five_days_ago = now - timedelta(days=5)
+    forty_five_days_ago = now - timedelta(days=45)
+
+    media_file = tmp_path / "storage" / "media" / "hist_batch_track.mp3"
+    media_file.parent.mkdir(parents=True, exist_ok=True)
+    media_file.write_bytes(b"MP3-DATA")
+
+    async with db_session_factory() as session:
+        batch = Batch(
+            id="batchhist0001",
+            playlist_id="PLyorushika01",
+            source_url="https://www.youtube.com/playlist?list=PLyorushika01",
+            title="Yorushika Lyric Playlist♡",
+            channel="Jett Pil",
+            media_type="mp3",
+            requested_quality="320kbps",
+            status="completed",
+            total_items=1,
+            completed_items=1,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(batch)
+        session.add_all(
+            [
+                Job(
+                    id="jobhisttoday1",
+                    batch_id=batch.id,
+                    video_id="ytToday0001",
+                    source_url="https://www.youtube.com/watch?v=ytToday0001",
+                    title="Escape",
+                    channel="Yorushika",
+                    media_type="mp3",
+                    requested_quality="320kbps",
+                    matched_quality="320kbps",
+                    status="completed",
+                    stage="completed",
+                    progress=100.0,
+                    file_path=str(media_file),
+                    completed_at=now,
+                    expires_at=now + timedelta(hours=1),
+                    created_at=now,
+                    updated_at=now,
+                ),
+                Job(
+                    id="jobhist5d0001",
+                    video_id="yt5Days0001",
+                    source_url="https://www.youtube.com/watch?v=yt5Days0001",
+                    title="Five Day Track",
+                    channel="Some Channel",
+                    media_type="mp4",
+                    requested_quality="1080p",
+                    matched_quality="1080p",
+                    status="completed",
+                    stage="completed",
+                    progress=100.0,
+                    created_at=five_days_ago,
+                    updated_at=five_days_ago,
+                ),
+                Job(
+                    id="jobhist45d001",
+                    video_id="yt45Day0001",
+                    source_url="https://www.youtube.com/watch?v=yt45Day0001",
+                    title="Old Archive Track",
+                    channel="Archive Channel",
+                    media_type="mp3",
+                    requested_quality="128kbps",
+                    matched_quality="128kbps",
+                    status="completed",
+                    stage="completed",
+                    progress=100.0,
+                    created_at=forty_five_days_ago,
+                    updated_at=forty_five_days_ago,
+                ),
+            ]
+        )
+        await session.commit()
+
+    # Full history returns batch metadata including playlist title and creator channel
+    res_all = await client.get("/api/v1/history")
+    assert res_all.status_code == 200
+    body_all = res_all.json()
+    assert body_all["total"] == 3
+    assert "batchhist0001" in body_all["batches"]
+    batch_summary = body_all["batches"]["batchhist0001"]
+    assert batch_summary["title"] == "Yorushika Lyric Playlist♡"
+    assert batch_summary["channel"] == "Jett Pil"
+    assert batch_summary["zip_ready"] is True
+
+    # Searching by playlist creator matches child tracks via Batch outerjoin
+    res_creator = await client.get("/api/v1/history", params={"q": "Jett Pil"})
+    assert res_creator.status_code == 200
+    assert [item["id"] for item in res_creator.json()["items"]] == ["jobhisttoday1"]
+
+    # Date filter with non-UTC offset (+07:00) normalizes to UTC accurately on SQLite
+    wib = timezone(timedelta(hours=7))
+    after_7d = (now - timedelta(days=7)).astimezone(wib).isoformat()
+    res_7d = await client.get("/api/v1/history", params={"created_after": after_7d})
+    assert res_7d.status_code == 200
+    assert [item["id"] for item in res_7d.json()["items"]] == [
+        "jobhisttoday1",
+        "jobhist5d0001",
+    ]
+
+    # Older than 30 days
+    before_30d = (now - timedelta(days=30)).isoformat()
+    res_old = await client.get("/api/v1/history", params={"created_before": before_30d})
+    assert res_old.status_code == 200
+    assert [item["id"] for item in res_old.json()["items"]] == ["jobhist45d001"]
+
+    # Bounded window (2 to 10 days ago)
+    res_window = await client.get(
+        "/api/v1/history",
+        params={
+            "created_after": (now - timedelta(days=10)).isoformat(),
+            "created_before": (now - timedelta(days=2)).isoformat(),
+        },
+    )
+    assert res_window.status_code == 200
+    assert [item["id"] for item in res_window.json()["items"]] == ["jobhist5d0001"]
+
+    # Invalid range (created_after > created_before) -> 400
+    res_bad = await client.get(
+        "/api/v1/history",
+        params={
+            "created_after": now.isoformat(),
+            "created_before": five_days_ago.isoformat(),
+        },
+    )
+    assert res_bad.status_code == 400

@@ -205,6 +205,7 @@ class BatchResponse(BaseModel):
     playlist_id: str | None = None
     source_url: str
     title: str
+    channel: str | None = None
     media_type: MediaType
     requested_quality: str
     status: BatchStatus
@@ -242,6 +243,7 @@ class BatchResponse(BaseModel):
             playlist_id=batch.playlist_id,
             source_url=batch.source_url,
             title=batch.title,
+            channel=batch.channel,
             media_type=batch.media_type,  # type: ignore[arg-type]
             requested_quality=batch.requested_quality,
             status=batch.status,  # type: ignore[arg-type]
@@ -257,6 +259,44 @@ class BatchResponse(BaseModel):
         )
 
 
+class HistoryBatchSummary(BaseModel):
+    id: str
+    playlist_id: str | None = None
+    source_url: str
+    title: str
+    channel: str | None = None
+    media_type: MediaType
+    requested_quality: str
+    status: BatchStatus
+    total_items: int
+    completed_items: int
+    failed_items: int
+    zip_ready: bool
+    zip_download_url: str | None = None
+    created_at: UtcDatetime
+
+    @classmethod
+    def from_orm_batch(cls, batch: object, jobs: list[object]) -> HistoryBatchSummary:
+        full = BatchResponse.from_orm_batch(batch, jobs)
+        return cls(
+            id=full.id,
+            playlist_id=full.playlist_id,
+            source_url=full.source_url,
+            title=full.title,
+            channel=full.channel,
+            media_type=full.media_type,
+            requested_quality=full.requested_quality,
+            status=full.status,
+            total_items=full.total_items,
+            completed_items=full.completed_items,
+            failed_items=full.failed_items,
+            zip_ready=full.zip_ready,
+            zip_download_url=full.zip_download_url,
+            created_at=full.created_at,
+        )
+
+
 class HistoryResponse(BaseModel):
     items: list[JobResponse]
     total: int
+    batches: dict[str, HistoryBatchSummary] = Field(default_factory=dict)

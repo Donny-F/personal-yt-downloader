@@ -49,6 +49,8 @@ export interface HistoryQueryParams {
   status?: string;
   media_type?: string;
   q?: string;
+  created_after?: string;
+  created_before?: string;
 }
 
 const TERMINAL_JOB_STATUSES = new Set<JobStatus>([
@@ -379,6 +381,12 @@ export async function getHistory(
   }
   if (params?.q && params.q.trim()) {
     search.set("q", params.q.trim());
+  }
+  if (params?.created_after) {
+    search.set("created_after", params.created_after);
+  }
+  if (params?.created_before) {
+    search.set("created_before", params.created_before);
   }
   const qs = search.toString();
   return apiRequest<HistoryResponse>(`/api/v1/history${qs ? `?${qs}` : ""}`, {

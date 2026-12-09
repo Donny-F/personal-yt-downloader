@@ -274,3 +274,147 @@ export function formatStageLabel(stage: string, status: string): string {
   }
   return normalized.replace(/_/g, " ");
 }
+
+export type HistoryDatePreset =
+  | "all"
+  | "today"
+  | "yesterday"
+  | "last_7_days"
+  | "last_30_days"
+  | "older_than_30_days"
+  | "custom";
+
+function parseLocalDateStart(ymd: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const d = new Date(year, month, day, 0, 0, 0, 0);
+  if (
+    Number.isNaN(d.getTime()) ||
+    d.getFullYear() !== year ||
+    d.getMonth() !== month ||
+    d.getDate() !== day
+  ) {
+    return null;
+  }
+  return d;
+}
+
+function parseLocalDateEnd(ymd: string): Date | null {
+  const start = parseLocalDateStart(ymd);
+  if (!start) return null;
+  return new Date(
+    start.getFullYear(),
+    start.getMonth(),
+    start.getDate(),
+    23,
+    59,
+    59,
+    999,
+  );
+}
+
+export function resolveHistoryDateRange(
+  preset: HistoryDatePreset,
+  customFrom: string,
+  customTo: string,
+  now: Date = new Date(),
+): { created_after?: string; created_before?: string } {
+  const startOfToday = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    0,
+    0,
+    0,
+    0,
+  );
+
+  switch (preset) {
+    case "all":
+      return {};
+    case "today": {
+      const endOfToday = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate(),
+        23,
+        59,
+        59,
+        999,
+      );
+      return {
+        created_after: startOfToday.toISOString(),
+        created_before: endOfToday.toISOString(),
+      };
+    }
+    case "yesterday": {
+      const startOfYesterday = new Date(startOfToday);
+      startOfYesterday.setDate(startOfYesterday.getDate() - 1);
+      const endOfYesterday = new Date(
+        startOfYesterday.getFullYear(),
+        startOfYesterday.getMonth(),
+        startOfYesterday.getDate(),
+        23,
+        59,
+        59,
+        999,
+      );
+      return {
+        created_after: startOfYesterday.toISOString(),
+        created_before: endOfYesterday.toISOString(),
+      };
+    }
+    case "last_7_days": {
+      const start = new Date(startOfToday);
+      start.setDate(start.getDate() - 6);
+      return { created_after: start.toISOString() };
+    }
+    case "last_30_days": {
+      const start = new Date(startOfToday);
+      start.setDate(start.getDate() - 29);
+      return { created_after: start.toISOString() };
+    }
+    case "older_than_30_days": {
+      const cutoff = new Date(startOfToday);
+      cutoff.setDate(cutoff.getDate() - 30);
+      cutoff.setMilliseconds(cutoff.getMilliseconds() - 1);
+      return { created_before: cutoff.toISOString() };
+    }
+    case "custom": {
+      const start = customFrom ? parseLocalDateStart(customFrom) : null;
+      const end = customTo ? parseLocalDateEnd(customTo) : null;
+      if (start && end && start > end) {
+        return {};
+      }
+      return {
+        ...(start ? { created_after: start.toISOString() } : {}),
+        ...(end ? { created_before: end.toISOString() } : {}),
+      };
+    }
+  }
+}
+
+export function formatCustomDateRangeLabel(
+  customFrom: string,
+  customTo: string,
+): string {
+  const fmt = new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+  });
+  const start = customFrom ? parseLocalDateStart(customFrom) : null;
+  const end = customTo ? parseLocalDateStart(customTo) : null;
+  if (start && end) {
+    return `${fmt.format(start)} – ${fmt.format(end)}`;
+  }
+  if (start) {
+    return `From ${fmt.format(start)}`;
+  }
+  if (end) {
+    return `Until ${fmt.format(end)}`;
+  }
+  return "Pick dates";
+}
