@@ -30,6 +30,7 @@ import {
   formatRemainingTtl,
 } from "@/lib/format";
 import { useNow } from "@/lib/hooks";
+import { InfoTooltip } from "@/components/info-tooltip";
 import { JobStatusBadge } from "@/components/download-queue";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -449,17 +450,18 @@ export function HistoryPanel({
                           {quality.label}
                         </Badge>
                         {item.cache_hit ? (
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <span className="inline-flex text-status-success">
-                                <Zap aria-hidden="true" className="size-3.5" />
-                                <span className="sr-only">Cache hit</span>
-                              </span>
-                            </TooltipTrigger>
-                            <TooltipContent side="top">
-                              Served instantly from cached output
-                            </TooltipContent>
-                          </Tooltip>
+                          <InfoTooltip
+                            side="top"
+                            content="Served instantly from cached output"
+                          >
+                            <button
+                              type="button"
+                              aria-label="Cache hit details"
+                              className="inline-flex cursor-pointer items-center rounded-sm text-status-success focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                              <Zap aria-hidden="true" className="size-3.5" />
+                            </button>
+                          </InfoTooltip>
                         ) : null}
                       </div>
                     </TableCell>
@@ -471,25 +473,27 @@ export function HistoryPanel({
                     <TableCell>
                       {item.status === "completed" ? (
                         isExpiredCompleted ? (
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <span tabIndex={0} className="inline-flex">
-                                <Badge
-                                  variant="secondary"
-                                  className="gap-1 text-muted-foreground"
-                                >
-                                  <TimerOff aria-hidden="true" className="size-3" />
-                                  Expired
-                                </Badge>
-                              </span>
-                            </TooltipTrigger>
-                            <TooltipContent side="top" className="max-w-xs">
-                              {formatExpiredReason(
-                                item.expired_reason,
-                                Boolean(ttl?.expired),
-                              )}
-                            </TooltipContent>
-                          </Tooltip>
+                          <InfoTooltip
+                            side="top"
+                            content={formatExpiredReason(
+                              item.expired_reason,
+                              Boolean(ttl?.expired),
+                            )}
+                          >
+                            <button
+                              type="button"
+                              aria-label="Expired status details"
+                              className="inline-flex cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                              <Badge
+                                variant="secondary"
+                                className="gap-1 text-muted-foreground transition-colors hover:bg-secondary/80"
+                              >
+                                <TimerOff aria-hidden="true" className="size-3" />
+                                Expired
+                              </Badge>
+                            </button>
+                          </InfoTooltip>
                         ) : (
                           <div className="flex flex-wrap items-center gap-1.5">
                             <Badge
@@ -507,34 +511,34 @@ export function HistoryPanel({
                           </div>
                         )
                       ) : item.status === "failed" && item.error_message ? (
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <span className="inline-flex">
-                              <JobStatusBadge status={item.status} />
-                            </span>
-                          </TooltipTrigger>
-                          <TooltipContent side="top" className="max-w-xs">
-                            {item.error_message}
-                          </TooltipContent>
-                        </Tooltip>
+                        <InfoTooltip side="top" content={item.error_message}>
+                          <button
+                            type="button"
+                            aria-label="Failure details"
+                            className="inline-flex cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <JobStatusBadge status={item.status} />
+                          </button>
+                        </InfoTooltip>
                       ) : (
                         <JobStatusBadge status={item.status} />
                       )}
                     </TableCell>
 
                     <TableCell className="text-xs text-muted-foreground tabular-nums">
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <span>
-                            {nowMs != null
-                              ? formatRelativeTime(item.created_at, nowMs)
-                              : "—"}
-                          </span>
-                        </TooltipTrigger>
-                        <TooltipContent side="top">
-                          {formatExactTimestamp(item.created_at)}
-                        </TooltipContent>
-                      </Tooltip>
+                      <InfoTooltip
+                        side="top"
+                        content={formatExactTimestamp(item.created_at)}
+                      >
+                        <button
+                          type="button"
+                          className="cursor-pointer rounded-sm text-left underline decoration-muted-foreground/40 decoration-dotted underline-offset-2 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          {nowMs != null
+                            ? formatRelativeTime(item.created_at, nowMs)
+                            : "—"}
+                        </button>
+                      </InfoTooltip>
                     </TableCell>
 
                     <TableCell className="pr-4 text-right">

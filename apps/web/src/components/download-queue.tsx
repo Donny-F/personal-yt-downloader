@@ -40,6 +40,7 @@ import {
   formatStageLabel,
 } from "@/lib/format";
 import { useNow } from "@/lib/hooks";
+import { InfoTooltip } from "@/components/info-tooltip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -296,20 +297,23 @@ function JobRow({
               </Badge>
 
               {quality.remapped ? (
-                <Tooltip>
-                  <TooltipTrigger asChild>
+                <InfoTooltip
+                  side="top"
+                  content={`Requested ${job.requested_quality}, matched closest native ${job.matched_quality} without upscaling.`}
+                >
+                  <button
+                    type="button"
+                    aria-label="Matched video quality details"
+                    className="inline-flex cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
                     <Badge
                       variant="secondary"
-                      className="h-5 font-mono text-[10px] tabular-nums"
+                      className="h-5 font-mono text-[10px] tabular-nums transition-colors hover:bg-secondary/80"
                     >
                       {quality.label}
                     </Badge>
-                  </TooltipTrigger>
-                  <TooltipContent side="top">
-                    Requested {job.requested_quality}, matched closest native{" "}
-                    {job.matched_quality} without upscaling.
-                  </TooltipContent>
-                </Tooltip>
+                  </button>
+                </InfoTooltip>
               ) : (
                 <Badge
                   variant="secondary"
@@ -330,43 +334,48 @@ function JobRow({
               ) : null}
 
               {isExpiredCompleted ? (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <span tabIndex={0} className="inline-flex">
-                      <Badge
-                        variant="secondary"
-                        className="gap-1 text-muted-foreground"
-                      >
-                        <TimerOff aria-hidden="true" className="size-3" />
-                        Expired
-                      </Badge>
-                    </span>
-                  </TooltipTrigger>
-                  <TooltipContent side="top" className="max-w-xs">
-                    {expiredReasonText}
-                  </TooltipContent>
-                </Tooltip>
+                <InfoTooltip side="top" content={expiredReasonText}>
+                  <button
+                    type="button"
+                    aria-label="Expired status details"
+                    className="inline-flex cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <Badge
+                      variant="secondary"
+                      className="gap-1 text-muted-foreground transition-colors hover:bg-secondary/80"
+                    >
+                      <TimerOff aria-hidden="true" className="size-3" />
+                      Expired
+                    </Badge>
+                  </button>
+                </InfoTooltip>
               ) : (
                 <JobStatusBadge status={job.status} />
               )}
 
               {isDownloaded ? (
-                <Tooltip>
-                  <TooltipTrigger asChild>
+                <InfoTooltip
+                  side="top"
+                  content={
+                    compact
+                      ? "Downloaded on this device."
+                      : "Downloaded. Clears automatically on refresh or after 2 minutes."
+                  }
+                >
+                  <button
+                    type="button"
+                    aria-label="Download status details"
+                    className="inline-flex cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
                     <Badge
                       variant="secondary"
-                      className="h-5 gap-1 text-[10px] text-muted-foreground"
+                      className="h-5 gap-1 text-[10px] text-muted-foreground transition-colors hover:bg-secondary/80"
                     >
                       <Check aria-hidden="true" className="size-2.5" />
                       Downloaded
                     </Badge>
-                  </TooltipTrigger>
-                  <TooltipContent side="top">
-                    {compact
-                      ? "Downloaded on this device."
-                      : "Downloaded. Clears automatically on refresh or after 2 minutes."}
-                  </TooltipContent>
-                </Tooltip>
+                  </button>
+                </InfoTooltip>
               ) : null}
 
               {job.channel && !compact ? (
@@ -568,21 +577,24 @@ function BatchCard({
               </Badge>
               <BatchStatusBadge status={batch.status} />
               {isDownloaded ? (
-                <Tooltip>
-                  <TooltipTrigger asChild>
+                <InfoTooltip
+                  side="top"
+                  content="Downloaded. Clears automatically on refresh or after 2 minutes."
+                >
+                  <button
+                    type="button"
+                    aria-label="Batch download status details"
+                    className="inline-flex cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
                     <Badge
                       variant="secondary"
-                      className="gap-1 text-[10px] text-muted-foreground"
+                      className="gap-1 text-[10px] text-muted-foreground transition-colors hover:bg-secondary/80"
                     >
                       <Check aria-hidden="true" className="size-2.5" />
                       Downloaded
                     </Badge>
-                  </TooltipTrigger>
-                  <TooltipContent side="top">
-                    Downloaded. Clears automatically on refresh or after 2
-                    minutes.
-                  </TooltipContent>
-                </Tooltip>
+                  </button>
+                </InfoTooltip>
               ) : null}
             </div>
 
@@ -629,29 +641,34 @@ function BatchCard({
                 {isDownloaded ? "ZIP Downloaded" : "Download All as ZIP"}
               </Button>
             ) : (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span tabIndex={0} className="inline-flex">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled
-                      className="gap-1.5"
-                    >
-                      <Archive aria-hidden="true" className="size-3.5" />
-                      Download All as ZIP
-                    </Button>
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent side="top">
-                  {batch.status === "failed" || batch.status === "cancelled"
+              <InfoTooltip
+                side="top"
+                content={
+                  batch.status === "failed" || batch.status === "cancelled"
                     ? "ZIP archive is unavailable because no tracks completed."
                     : isBatchFinished && batch.completed_items > 0
                       ? "Cached files have expired. Re-queue tracks below to download again."
-                      : "ZIP bundle will unlock automatically once all tracks finish."}
-                </TooltipContent>
-              </Tooltip>
+                      : "ZIP bundle will unlock automatically once all tracks finish."
+                }
+              >
+                <span
+                  role="button"
+                  tabIndex={0}
+                  aria-label="Why ZIP download is unavailable"
+                  className="inline-flex cursor-pointer rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled
+                    className="pointer-events-none gap-1.5"
+                  >
+                    <Archive aria-hidden="true" className="size-3.5" />
+                    Download All as ZIP
+                  </Button>
+                </span>
+              </InfoTooltip>
             )}
 
             {isBatchFinished ? (

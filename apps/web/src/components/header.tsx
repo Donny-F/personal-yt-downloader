@@ -14,6 +14,7 @@ import { API_BASE, getApiBase, type HealthResponse } from "@/lib/api";
 import { parseIsoTimestampMs } from "@/lib/format";
 import { useIsClient } from "@/lib/hooks";
 import { BrandLogo } from "@/components/brand-logo";
+import { InfoTooltip } from "@/components/info-tooltip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,11 +27,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Separator } from "@/components/ui/separator";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 
 export type HealthState = "checking" | "online" | "degraded" | "offline";
 
@@ -133,50 +129,21 @@ export function Header({
           aria-label="Workspace utilities"
           className="flex items-center gap-2"
         >
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={onRefreshHealth}
-                className="h-8 gap-1.5 px-1.5"
-                aria-label={`Backend status: ${statusMeta.label}. Click to refresh.`}
-              >
-                <Badge
-                  variant={statusMeta.badgeVariant}
-                  className="h-6 gap-1.5 rounded-md px-2 font-normal"
-                >
-                  <span
+          <InfoTooltip
+            variant="popover"
+            side="bottom"
+            align="end"
+            ariaLabel="Backend service status"
+            content={
+              <div className="space-y-2 text-xs">
+                <p className="flex items-start gap-1.5 font-medium text-foreground">
+                  <Activity
                     aria-hidden="true"
-                    className={`size-2 rounded-full ${statusMeta.dotClass}`}
+                    className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
                   />
-                  <span className="hidden sm:inline">{statusMeta.label}</span>
-                  <span className="sm:hidden">
-                    {healthState === "online"
-                      ? "Ready"
-                      : healthState === "offline"
-                        ? "Offline"
-                        : healthState === "degraded"
-                          ? "No FFmpeg"
-                          : "Checking"}
-                  </span>
-                  {isCheckingHealth ? (
-                    <RefreshCw
-                      aria-hidden="true"
-                      className="size-3 animate-spin text-muted-foreground"
-                    />
-                  ) : null}
-                </Badge>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom" align="end" className="max-w-xs">
-              <div className="space-y-1.5 text-xs">
-                <p className="flex items-center gap-1.5 font-medium">
-                  <Activity aria-hidden="true" className="size-3.5" />
-                  {statusMeta.detail}
+                  <span>{statusMeta.detail}</span>
                 </p>
-                <div className="space-y-0.5 font-mono text-[11px] opacity-85">
+                <div className="space-y-0.5 font-mono text-[11px] text-muted-foreground">
                   <div>Endpoint: {apiBase}</div>
                   {health ? (
                     <>
@@ -190,10 +157,59 @@ export function Header({
                     </>
                   ) : null}
                 </div>
-                <p className="text-[11px] opacity-75">Click to re-check now</p>
+                <div className="pt-0.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={isCheckingHealth}
+                    onClick={onRefreshHealth}
+                    className="gap-1.5"
+                  >
+                    <RefreshCw
+                      aria-hidden="true"
+                      className={`size-3 ${isCheckingHealth ? "animate-spin" : ""}`}
+                    />
+                    {isCheckingHealth ? "Checking..." : "Re-check now"}
+                  </Button>
+                </div>
               </div>
-            </TooltipContent>
-          </Tooltip>
+            }
+          >
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-8 gap-1.5 px-1.5"
+              aria-label={`Backend status: ${statusMeta.label}. Show details.`}
+            >
+              <Badge
+                variant={statusMeta.badgeVariant}
+                className="h-6 gap-1.5 rounded-md px-2 font-normal"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`size-2 rounded-full ${statusMeta.dotClass}`}
+                />
+                <span className="hidden sm:inline">{statusMeta.label}</span>
+                <span className="sm:hidden">
+                  {healthState === "online"
+                    ? "Ready"
+                    : healthState === "offline"
+                      ? "Offline"
+                      : healthState === "degraded"
+                        ? "No FFmpeg"
+                        : "Checking"}
+                </span>
+                {isCheckingHealth ? (
+                  <RefreshCw
+                    aria-hidden="true"
+                    className="size-3 animate-spin text-muted-foreground"
+                  />
+                ) : null}
+              </Badge>
+            </Button>
+          </InfoTooltip>
 
           <Button
             variant="outline"

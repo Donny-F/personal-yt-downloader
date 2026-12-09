@@ -28,6 +28,7 @@ import {
   type VideoInfoResponse,
 } from "@yt-downloader/shared";
 import { formatUploadDate, formatViews } from "@/lib/format";
+import { InfoTooltip } from "@/components/info-tooltip";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -40,11 +41,6 @@ import {
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 
 interface VideoPreviewCardProps {
   video: VideoInfoResponse;
@@ -159,18 +155,24 @@ export function VideoPreviewCard({
 
           <div className="flex flex-wrap items-center gap-2">
             {video.cached ? (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Badge variant="secondary" className="gap-1">
+              <InfoTooltip
+                side="bottom"
+                content="Using saved video info (kept for 30 min). Turn on Bypass cache to re-check YouTube for the latest details."
+              >
+                <button
+                  type="button"
+                  aria-label="Saved video info details"
+                  className="inline-flex cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Badge
+                    variant="secondary"
+                    className="gap-1 transition-colors hover:bg-secondary/80"
+                  >
                     <Database aria-hidden="true" className="size-3" />
                     Saved info
                   </Badge>
-                </TooltipTrigger>
-                <TooltipContent side="bottom">
-                  Using saved video info (kept for 30 min). Turn on Bypass cache
-                  to re-check YouTube for the latest details.
-                </TooltipContent>
-              </Tooltip>
+                </button>
+              </InfoTooltip>
             ) : null}
 
             <Button

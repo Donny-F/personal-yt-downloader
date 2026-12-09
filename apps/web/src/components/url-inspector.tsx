@@ -4,6 +4,7 @@ import * as React from "react";
 import {
   AlertCircle,
   ClipboardPaste,
+  Info,
   Loader2,
   RefreshCw,
   Search,
@@ -11,6 +12,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { normalizeYouTubeLink, validateYouTubeLink } from "@/lib/format";
+import { InfoTooltip } from "@/components/info-tooltip";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -18,11 +20,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 
 interface UrlInspectorProps {
   url: string;
@@ -167,31 +164,37 @@ export function UrlInspector({
                 YouTube video or playlist URL
               </Label>
 
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <div className="flex items-center gap-2">
-                    <Switch
-                      id={refreshSwitchId}
-                      size="sm"
-                      checked={forceRefresh}
-                      onCheckedChange={onForceRefreshChange}
-                      disabled={isLoading}
-                    />
-                    <Label
-                      htmlFor={refreshSwitchId}
-                      className="cursor-pointer text-xs font-normal text-muted-foreground"
-                    >
-                      <RefreshCw aria-hidden="true" className="size-3" />
-                      Bypass cache
-                    </Label>
-                  </div>
-                </TooltipTrigger>
-                <TooltipContent side="top" align="end">
-                  Re-check YouTube for the latest video info, quality options,
-                  or playlist updates instead of reusing saved results (saved
-                  for 30 min).
-                </TooltipContent>
-              </Tooltip>
+              <div className="flex items-center gap-2">
+                <Switch
+                  id={refreshSwitchId}
+                  size="sm"
+                  checked={forceRefresh}
+                  onCheckedChange={onForceRefreshChange}
+                  disabled={isLoading}
+                />
+                <Label
+                  htmlFor={refreshSwitchId}
+                  className="cursor-pointer text-xs font-normal text-muted-foreground"
+                >
+                  <RefreshCw aria-hidden="true" className="size-3" />
+                  Bypass cache
+                </Label>
+                <InfoTooltip
+                  side="top"
+                  align="end"
+                  content="Re-check YouTube for the latest video info, quality options, or playlist updates instead of reusing saved results (saved for 30 min)."
+                >
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label="About bypass cache"
+                    className="size-5 text-muted-foreground hover:text-foreground"
+                  >
+                    <Info aria-hidden="true" className="size-3" />
+                  </Button>
+                </InfoTooltip>
+              </div>
             </div>
 
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
