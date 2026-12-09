@@ -94,7 +94,7 @@ start.bat -Tui             :: Launch in dev mode with the Turborepo split-pane T
 Both the web server (`0.0.0.0:3000`) and API (`0.0.0.0:8000`) listen on your local network by default:
 
 1. Start the app with **`start.bat`** or **`./start.sh`**.
-2. Scan the **Phone QR** code (click **Phone QR** in the web header on your PC, or press **`[Q]`** in the launcher terminal), or type the **`On your phone:`** link pinned at the top of the launcher window (e.g. `http://192.168.1.6:3000`).
+2. Scan the **Phone QR** code (click **Phone QR** in the web header, or press **`[Q]`** in the launcher terminal), or type the **`On your phone:`** link pinned at the top of the launcher window (e.g. `http://192.168.1.6:3000`).
 3. Open it on your phone or tablet connected to the **same Wi-Fi** — the web app automatically routes API requests to your PC's LAN address while keeping `localhost` working on the host PC.
 
 > [!TIP]

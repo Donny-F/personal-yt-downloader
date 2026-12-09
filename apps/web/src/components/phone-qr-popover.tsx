@@ -36,21 +36,26 @@ export function PhoneQrPopover({ lanIp, webPort }: PhoneQrPopoverProps) {
   const [copied, setCopied] = React.useState(false);
 
   const phoneUrl = React.useMemo(() => {
-    if (!isClient || !lanIp) return null;
-    const host = window.location.hostname.toLowerCase();
-    const isDesktopLocal =
-      host === "localhost" || host === "127.0.0.1" || host === "::1";
-    if (!isDesktopLocal) return null;
+    if (!isClient) return null;
+    const currentHost = window.location.hostname.trim();
+    const lowerHost = currentHost.toLowerCase();
+    const isLocalLoopback =
+      lowerHost === "localhost" ||
+      lowerHost === "127.0.0.1" ||
+      lowerHost === "::1";
+
+    const targetHost = isLocalLoopback
+      ? lanIp?.trim() || ""
+      : currentHost || lanIp?.trim() || "";
+    if (!targetHost) return null;
 
     const protocol = window.location.protocol === "https:" ? "https:" : "http:";
     const activePort =
       window.location.port ||
       (webPort && webPort !== 80 && webPort !== 443 ? String(webPort) : "");
-    const cleanHost = lanIp.trim();
-    if (!cleanHost) return null;
     return activePort
-      ? `${protocol}//${cleanHost}:${activePort}`
-      : `${protocol}//${cleanHost}`;
+      ? `${protocol}//${targetHost}:${activePort}`
+      : `${protocol}//${targetHost}`;
   }, [isClient, lanIp, webPort]);
 
   const qrData = React.useMemo(() => {
@@ -71,12 +76,41 @@ export function PhoneQrPopover({ lanIp, webPort }: PhoneQrPopoverProps) {
   }
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(phoneUrl);
+    let ok = false;
+    if (
+      typeof navigator !== "undefined" &&
+      window.isSecureContext &&
+      navigator.clipboard?.writeText
+    ) {
+      try {
+        await navigator.clipboard.writeText(phoneUrl);
+        ok = true;
+      } catch {
+        ok = false;
+      }
+    }
+
+    if (!ok && typeof document !== "undefined") {
+      try {
+        const textarea = document.createElement("textarea");
+        textarea.value = phoneUrl;
+        textarea.setAttribute("readonly", "");
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        ok = document.execCommand("copy");
+        textarea.remove();
+      } catch {
+        ok = false;
+      }
+    }
+
+    if (ok) {
       setCopied(true);
-      toast.success("Phone link copied", { description: phoneUrl });
+      toast.success("LAN link copied", { description: phoneUrl });
       window.setTimeout(() => setCopied(false), 2000);
-    } catch {
+    } else {
       toast.error("Could not copy link to clipboard.");
     }
   };
