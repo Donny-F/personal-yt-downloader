@@ -947,7 +947,7 @@ export function DownloadQueue({
             <InfoTooltip
               side="top"
               align="end"
-              content="Automatically start saving completed files (or playlist ZIPs) as soon as conversion finishes. Saved on this device — mobile browsers may still ask you to tap Download."
+              content="Automatically start downloading completed files (or playlist ZIPs) as soon as conversion finishes."
             >
               <Button
                 type="button"
