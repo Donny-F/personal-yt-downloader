@@ -172,7 +172,7 @@ The root `.env` (and optional `.env.local` overrides) is loaded directly by both
 | `CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Explicit comma-separated allowed CORS origins |
 | `NEXT_PUBLIC_API_URL` | `http://localhost:<API_PORT>` | Optional API base URL override (auto-rewrites `localhost` to LAN host on remote devices) |
 | `STORAGE_DIR` | `./storage` | Directory for cached media, temp workspace, ZIP archives, and default SQLite DB |
-| `FILE_TTL_HOURS` | `1` | Hours before cached media files expire and become eligible for cleanup |
+| `FILE_TTL_MINUTES` | `60` | Minutes before cached media files expire and become eligible for cleanup (supports decimals; legacy `FILE_TTL_HOURS` still accepted as fallback) |
 | `INFO_CACHE_TTL_MINUTES` | `30` | Minutes to cache `/api/v1/info` metadata lookups |
 | `CLEANUP_INTERVAL_MINUTES` | `5` | Interval for background expiration and cache-cap enforcement |
 | `MAX_CACHE_SIZE_MB` | `2048` | Maximum disk cache size in MB (`0` disables size limit) |
@@ -245,6 +245,6 @@ The API automatically uses `imageio-ffmpeg` when system `ffmpeg` is absent. If t
 <details>
 <summary><strong>Download returns 410 Gone (file expired)</strong></summary>
 
-Cached files expire after `FILE_TTL_HOURS` (default `1` hour) or when cache caps (`MAX_CACHE_SIZE_MB` / `MAX_CACHE_FILES`) are reached. Re-queue the item directly from the **History** panel or via `POST /api/v1/jobs/{id}/retry`.
+Cached files expire after `FILE_TTL_MINUTES` (default `60` minutes) or when cache caps (`MAX_CACHE_SIZE_MB` / `MAX_CACHE_FILES`) are reached. Re-queue the item directly from the **History** panel or via `POST /api/v1/jobs/{id}/retry`.
 
 </details>

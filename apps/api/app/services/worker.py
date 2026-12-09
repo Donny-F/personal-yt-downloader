@@ -6,7 +6,6 @@ import os
 import threading
 import time
 import zipfile
-from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -478,7 +477,7 @@ class WorkerManager:
                     job.error_message = None
                     job.expired_reason = None
                     job.completed_at = now
-                    job.expires_at = now + timedelta(hours=settings.file_ttl_hours)
+                    job.expires_at = now + settings.file_ttl_timedelta
                     job.updated_at = now
                     await session.commit()
                     await session.refresh(job)
@@ -688,7 +687,7 @@ class WorkerManager:
             job.error_message = None
             job.expired_reason = None
             job.completed_at = now
-            job.expires_at = now + timedelta(hours=settings.file_ttl_hours)
+            job.expires_at = now + settings.file_ttl_timedelta
             job.updated_at = now
             await session.commit()
             await self.enforce_cache_limits(
@@ -946,7 +945,7 @@ class WorkerManager:
             batch_rows = (
                 await session.execute(select(Batch).where(Batch.zip_path.is_not(None)))
             ).scalars().all()
-            ttl_cutoff = now - timedelta(hours=settings.file_ttl_hours)
+            ttl_cutoff = now - settings.file_ttl_timedelta
             for batch in batch_rows:
                 assert batch.zip_path is not None
                 zip_file = Path(batch.zip_path)

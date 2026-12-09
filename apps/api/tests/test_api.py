@@ -539,12 +539,13 @@ async def test_cache_eviction_by_file_count_and_size(
     db_session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.config import settings
+    from app.config import Settings, settings
 
     _ = client
-    assert settings.file_ttl_hours == 1.0
-    assert settings.max_cache_files == 200
-    assert settings.max_cache_size_mb == 2048
+    defaults = Settings(_env_file=None)
+    assert defaults.effective_file_ttl_minutes == 60.0
+    assert defaults.max_cache_files == 200
+    assert defaults.max_cache_size_mb == 2048
 
     media_dir = tmp_path / "storage" / "media"
     zip_dir = tmp_path / "storage" / "zips"
@@ -675,6 +676,32 @@ async def test_cache_eviction_by_file_count_and_size(
     assert j3_missing.status_code == 200
     assert j3_missing.json()["file_available"] is False
     assert j3_missing.json()["expired_reason"] == "missing_file"
+
+
+def test_file_ttl_minutes_and_legacy_hours_fallback() -> None:
+    from app.config import Settings
+
+    default_cfg = Settings(_env_file=None)
+    assert default_cfg.effective_file_ttl_minutes == 60.0
+    assert default_cfg.file_ttl_timedelta == timedelta(minutes=60)
+
+    minutes_cfg = Settings(_env_file=None, file_ttl_minutes=15)
+    assert minutes_cfg.effective_file_ttl_minutes == 15.0
+    assert minutes_cfg.file_ttl_timedelta == timedelta(minutes=15)
+
+    fractional_cfg = Settings(_env_file=None, file_ttl_minutes=0.5)
+    assert fractional_cfg.file_ttl_timedelta == timedelta(seconds=30)
+
+    legacy_cfg = Settings(_env_file=None, file_ttl_hours=2.0)
+    assert legacy_cfg.effective_file_ttl_minutes == 120.0
+    assert legacy_cfg.file_ttl_timedelta == timedelta(hours=2)
+
+    both_cfg = Settings(_env_file=None, file_ttl_minutes=20, file_ttl_hours=2.0)
+    assert both_cfg.effective_file_ttl_minutes == 20.0
+    assert both_cfg.file_ttl_timedelta == timedelta(minutes=20)
+
+    empty_cfg = Settings(_env_file=None, file_ttl_minutes="", file_ttl_hours="")  # type: ignore[arg-type]
+    assert empty_cfg.effective_file_ttl_minutes == 60.0
 
 
 def test_local_ip_extends_cors_origins() -> None:

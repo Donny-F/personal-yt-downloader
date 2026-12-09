@@ -4,7 +4,6 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
-from datetime import timedelta
 from pathlib import Path
 from typing import Annotated
 
@@ -196,7 +195,7 @@ async def create_batch(
                     file_size=cached_path.stat().st_size,
                     cache_hit=True,
                     completed_at=now,
-                    expires_at=now + timedelta(hours=settings.file_ttl_hours),
+                    expires_at=now + settings.file_ttl_timedelta,
                 )
             )
         else:

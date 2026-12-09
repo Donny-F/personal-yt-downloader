@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
-from datetime import timedelta
 from pathlib import Path
 from typing import Annotated
 
@@ -98,7 +97,7 @@ async def create_download(
             file_size=cached_path.stat().st_size,
             cache_hit=True,
             completed_at=now,
-            expires_at=now + timedelta(hours=settings.file_ttl_hours),
+            expires_at=now + settings.file_ttl_timedelta,
         )
         db.add(job)
         await db.commit()
