@@ -15,6 +15,7 @@ import { parseIsoTimestampMs } from "@/lib/format";
 import { useIsClient } from "@/lib/hooks";
 import { BrandLogo } from "@/components/brand-logo";
 import { InfoTooltip } from "@/components/info-tooltip";
+import { PhoneQrPopover } from "@/components/phone-qr-popover";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -149,7 +150,20 @@ export function Header({
                     <>
                       <div>FFmpeg: {health.ffmpeg ? "available" : "missing"}</div>
                       {health.yt_dlp_version ? (
-                        <div>yt-dlp: {health.yt_dlp_version}</div>
+                        <div>
+                          yt-dlp: {health.yt_dlp_version}
+                          {health.yt_dlp_update_available &&
+                          health.yt_dlp_latest_version ? (
+                            <span className="ml-1 font-medium text-status-warning">
+                              (&rarr; {health.yt_dlp_latest_version} available)
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      {health.yt_dlp_update_available ? (
+                        <div className="font-sans text-[11px] text-muted-foreground">
+                          Restart start.bat (or ./start.sh) to update yt-dlp.
+                        </div>
                       ) : null}
                       {cleanupSchedule ? (
                         <div>Next cleanup: {cleanupSchedule}</div>
@@ -210,6 +224,11 @@ export function Header({
               </Badge>
             </Button>
           </InfoTooltip>
+
+          <PhoneQrPopover
+            lanIp={health?.lan_ip}
+            webPort={health?.web_port}
+          />
 
           <Button
             variant="outline"

@@ -39,6 +39,10 @@ export interface HealthResponse {
   status: string;
   ffmpeg: boolean;
   yt_dlp_version?: string;
+  yt_dlp_latest_version?: string | null;
+  yt_dlp_update_available?: boolean;
+  lan_ip?: string | null;
+  web_port?: number;
   cleanup_interval_seconds?: number;
   next_cleanup_at?: string | null;
 }

@@ -7,6 +7,16 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+let uqrEncode = null;
+try {
+  const uqr = await import("uqr");
+  if (typeof uqr.encode === "function") {
+    uqrEncode = uqr.encode;
+  }
+} catch {
+  // Optional QR rendering if dependencies are not installed
+}
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 
@@ -35,6 +45,7 @@ const ANSI = {
   brightCyan: "\x1b[96m",
   brightYellow: "\x1b[93m",
   brightRed: "\x1b[91m",
+  qrBlackOnWhite: "\x1b[30;107m",
 };
 
 const SGR_REGEX = /^\x1b\[[0-9;]*m/;
@@ -452,13 +463,45 @@ function openBrowser(url) {
   }
 }
 
+function buildTerminalQrLines(text) {
+  if (!uqrEncode || !text) return null;
+  try {
+    const encoded = uqrEncode(text, { ecc: "M", border: 2 });
+    const matrix = encoded.data;
+    const size = matrix.length;
+    const lines = [];
+    for (let y = 0; y < size; y += 2) {
+      const topRow = matrix[y];
+      const bottomRow = y + 1 < size ? matrix[y + 1] : null;
+      let rowStr = ANSI.qrBlackOnWhite;
+      for (let x = 0; x < size; x += 1) {
+        const top = Boolean(topRow[x]);
+        const bottom = bottomRow ? Boolean(bottomRow[x]) : false;
+        if (top && bottom) {
+          rowStr += "█";
+        } else if (top) {
+          rowStr += "▀";
+        } else if (bottom) {
+          rowStr += "▄";
+        } else {
+          rowStr += " ";
+        }
+      }
+      lines.push(`${rowStr}${ANSI.reset}`);
+    }
+    return { lines, width: size };
+  } catch {
+    return null;
+  }
+}
+
 function probeHttp(url, timeoutMs = 5000) {
   return new Promise((resolve) => {
     let settled = false;
-    const done = (ok) => {
+    const done = (result) => {
       if (settled) return;
       settled = true;
-      resolve(ok);
+      resolve(result);
     };
 
     try {
@@ -474,17 +517,30 @@ function probeHttp(url, timeoutMs = 5000) {
             typeof res.statusCode === "number" &&
             res.statusCode >= 200 &&
             res.statusCode < 500;
-          res.resume();
-          done(ok);
+          const chunks = [];
+          res.on("data", (chunk) => {
+            if (chunks.length < 16) chunks.push(chunk);
+          });
+          res.on("end", () => {
+            let json = null;
+            if (ok && chunks.length > 0) {
+              try {
+                json = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+              } catch {
+                json = null;
+              }
+            }
+            done({ ok, json });
+          });
         },
       );
       req.on("timeout", () => {
         req.destroy();
-        done(false);
+        done({ ok: false, json: null });
       });
-      req.on("error", () => done(false));
+      req.on("error", () => done({ ok: false, json: null }));
     } catch {
-      done(false);
+      done({ ok: false, json: null });
     }
   });
 }
@@ -652,10 +708,14 @@ function main() {
     },
   };
 
+  const qrArt = config.lanUrl ? buildTerminalQrLines(config.lanUrl) : null;
+
   const state = {
     logs: [],
     filter: "all", // "all" | "web" | "api"
     logsVisible: !config.logsHidden,
+    qrVisible: false,
+    ytdlpUpdateHint: "",
     scrollOffset: 0, // display lines above bottom (0 = follow live)
     spinnerIndex: 0,
     browserOpened: false,
@@ -814,18 +874,23 @@ function main() {
     lines.push(truncateAnsi(docsLine, width));
     lines.push(singleBar);
 
+    const qrPart = qrArt
+      ? `  •  [Q] ${state.qrVisible ? "Back to logs" : "Phone QR"}`
+      : "";
     const stopHint = state.shuttingDown
       ? `${ANSI.brightYellow}  Stopping servers...${ANSI.reset}`
-      : width >= 66
-        ? `${ANSI.brightYellow}  Press Ctrl+C to stop.${ANSI.reset}  ${ANSI.gray}•  [O] Open browser  •  [L] ${state.logsVisible ? "Hide" : "Show"} logs${ANSI.reset}`
-        : `${ANSI.brightYellow}  Ctrl+C Stop${ANSI.reset} ${ANSI.gray}• [O] Open • [L] Logs${ANSI.reset}`;
+      : width >= 78
+        ? `${ANSI.brightYellow}  Press Ctrl+C to stop.${ANSI.reset}  ${ANSI.gray}•  [O] Open${qrPart}  •  [L] ${state.logsVisible ? "Hide" : "Show"} logs${ANSI.reset}`
+        : `${ANSI.brightYellow}  Ctrl+C Stop${ANSI.reset} ${ANSI.gray}• [O] Open${qrArt ? " • [Q] QR" : ""} • [L] Logs${ANSI.reset}`;
 
-    const toastRight = state.toastText
+    const rightNotice = state.toastText
       ? `${ANSI.brightGreen}${state.toastText}${ANSI.reset}  `
-      : "";
+      : state.ytdlpUpdateHint
+        ? `${ANSI.brightYellow}${state.ytdlpUpdateHint}${ANSI.reset}  `
+        : "";
     lines.push(
-      toastRight
-        ? padBetween(stopHint, toastRight, width)
+      rightNotice
+        ? padBetween(stopHint, rightNotice, width)
         : truncateAnsi(stopHint, width),
     );
     lines.push(doubleBar);
@@ -851,7 +916,52 @@ function main() {
     const frameLines = buildHeaderLines(cols);
     const remainingRows = Math.max(0, rows - frameLines.length);
 
-    if (!state.logsVisible) {
+    if (state.qrVisible && qrArt) {
+      if (remainingRows >= qrArt.lines.length + 3 && cols >= qrArt.width + 4) {
+        const leftPad = " ".repeat(Math.max(2, Math.floor((cols - qrArt.width) / 2)));
+        frameLines.push("");
+        for (const qrLine of qrArt.lines) {
+          frameLines.push(`${leftPad}${qrLine}`);
+        }
+        frameLines.push("");
+        const caption = `Scan with your phone camera (same Wi-Fi): ${config.lanUrl}`;
+        const capPad = " ".repeat(Math.max(2, Math.floor((cols - caption.length) / 2)));
+        frameLines.push(
+          truncateAnsi(
+            `${capPad}${ANSI.brightCyan}${caption}${ANSI.reset}`,
+            cols,
+          ),
+        );
+        if (frameLines.length < rows) {
+          const hint = "Press [Q] to return to live logs";
+          const hintPad = " ".repeat(Math.max(2, Math.floor((cols - hint.length) / 2)));
+          frameLines.push(
+            truncateAnsi(`${hintPad}${ANSI.gray}${hint}${ANSI.reset}`, cols),
+          );
+        }
+      } else {
+        if (remainingRows > 0) frameLines.push("");
+        if (remainingRows > 1) {
+          frameLines.push(
+            truncateAnsi(
+              `  ${ANSI.brightYellow}Resize this window taller (${qrArt.lines.length + 12}+ rows) to view the terminal QR code.${ANSI.reset}`,
+              cols,
+            ),
+          );
+        }
+        if (remainingRows > 2) {
+          frameLines.push(
+            truncateAnsi(
+              `  ${ANSI.gray}Or open ${ANSI.brightCyan}${config.webUrl}${ANSI.gray} and click Phone QR in the header. Press [Q] to return.${ANSI.reset}`,
+              cols,
+            ),
+          );
+        }
+      }
+      while (frameLines.length < rows) {
+        frameLines.push("");
+      }
+    } else if (!state.logsVisible) {
       if (remainingRows > 0) {
         frameLines.push("");
       }
@@ -1060,7 +1170,7 @@ function main() {
 
     if (services.web.status === "starting" && !services.web.probing) {
       services.web.probing = true;
-      const ok = await probeHttp(`http://127.0.0.1:${config.webPort}/`);
+      const { ok } = await probeHttp(`http://127.0.0.1:${config.webPort}/`);
       services.web.probing = false;
       if (ok && services.web.status === "starting" && !state.shuttingDown) {
         services.web.status = "ready";
@@ -1072,10 +1182,17 @@ function main() {
 
     if (services.api.status === "starting" && !services.api.probing) {
       services.api.probing = true;
-      const ok = await probeHttp(`http://127.0.0.1:${config.apiPort}/health`);
+      const { ok, json } = await probeHttp(`http://127.0.0.1:${config.apiPort}/health`);
       services.api.probing = false;
       if (ok && services.api.status === "starting" && !state.shuttingDown) {
         services.api.status = "ready";
+        if (
+          json &&
+          json.yt_dlp_update_available === true &&
+          typeof json.yt_dlp_latest_version === "string"
+        ) {
+          state.ytdlpUpdateHint = `yt-dlp ${json.yt_dlp_latest_version} available`;
+        }
         maybeAutoOpenBrowser();
         maybeStopPollingTimers();
         scheduleRender();
@@ -1318,20 +1435,31 @@ function main() {
 
       if (key === "1") {
         state.filter = "all";
+        state.qrVisible = false;
         state.logsVisible = true;
         state.scrollOffset = 0;
         scheduleRender();
       } else if (key === "2") {
         state.filter = "web";
+        state.qrVisible = false;
         state.logsVisible = true;
         state.scrollOffset = 0;
         scheduleRender();
       } else if (key === "3") {
         state.filter = "api";
+        state.qrVisible = false;
         state.logsVisible = true;
         state.scrollOffset = 0;
         scheduleRender();
+      } else if (key === "q" || key === "Q") {
+        if (qrArt) {
+          state.qrVisible = !state.qrVisible;
+          scheduleRender();
+        } else {
+          setToast("LAN URL unavailable for QR");
+        }
       } else if (key === "l" || key === "L") {
+        state.qrVisible = false;
         state.logsVisible = !state.logsVisible;
         scheduleRender();
       } else if (key === "o" || key === "O") {
