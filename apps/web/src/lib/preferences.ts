@@ -2,7 +2,9 @@
 
 import { useSyncExternalStore } from "react";
 import {
+  HISTORY_PAGE_SIZE_OPTIONS,
   MP3_QUALITIES,
+  type HistoryPageSize,
   type MediaType,
   type Mp3Quality,
   type Mp4QualityOption,
@@ -15,6 +17,7 @@ export interface UserPreferences {
   mp3Quality: Mp3Quality;
   mp4Quality: string;
   autoDownload: boolean;
+  historyPageSize: HistoryPageSize;
 }
 
 export const DEFAULT_USER_PREFERENCES: UserPreferences = {
@@ -22,6 +25,7 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   mp3Quality: "320kbps",
   mp4Quality: "1080p",
   autoDownload: false,
+  historyPageSize: 15,
 };
 
 const prefListeners = new Set<() => void>();
@@ -41,6 +45,13 @@ function isValidMp3Quality(value: unknown): value is Mp3Quality {
 
 function isValidMp4Quality(value: unknown): value is string {
   return typeof value === "string" && /^\d{3,4}p$/i.test(value.trim());
+}
+
+function isValidHistoryPageSize(value: unknown): value is HistoryPageSize {
+  return (
+    typeof value === "number" &&
+    (HISTORY_PAGE_SIZE_OPTIONS as readonly number[]).includes(value)
+  );
 }
 
 function parsePreferencesJson(raw: string | null): UserPreferences {
@@ -65,6 +76,9 @@ function parsePreferencesJson(raw: string | null): UserPreferences {
         typeof obj.autoDownload === "boolean"
           ? obj.autoDownload
           : DEFAULT_USER_PREFERENCES.autoDownload,
+      historyPageSize: isValidHistoryPageSize(obj.historyPageSize)
+        ? obj.historyPageSize
+        : DEFAULT_USER_PREFERENCES.historyPageSize,
     };
   } catch {
     return DEFAULT_USER_PREFERENCES;
@@ -113,7 +127,8 @@ export function patchUserPreferences(patch: Partial<UserPreferences>): void {
     next.mediaType === current.mediaType &&
     next.mp3Quality === current.mp3Quality &&
     next.mp4Quality === current.mp4Quality &&
-    next.autoDownload === current.autoDownload
+    next.autoDownload === current.autoDownload &&
+    next.historyPageSize === current.historyPageSize
   ) {
     return;
   }

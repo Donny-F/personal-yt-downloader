@@ -296,7 +296,36 @@ class HistoryBatchSummary(BaseModel):
         )
 
 
+class HistorySingleEntry(BaseModel):
+    kind: Literal["single"] = "single"
+    job: JobResponse
+    created_at: UtcDatetime
+
+
+class HistoryBatchEntry(BaseModel):
+    kind: Literal["batch"] = "batch"
+    batch: HistoryBatchSummary
+    matched_count: int
+    jobs: list[JobResponse] = Field(default_factory=list)
+    has_more_jobs: bool = False
+    created_at: UtcDatetime
+
+
+HistoryEntry = HistorySingleEntry | HistoryBatchEntry
+
+
 class HistoryResponse(BaseModel):
-    items: list[JobResponse]
+    entries: list[HistoryEntry] = Field(default_factory=list)
+    items: list[JobResponse] = Field(default_factory=list)
     total: int
+    total_jobs: int
     batches: dict[str, HistoryBatchSummary] = Field(default_factory=dict)
+
+
+class HistoryBatchJobsResponse(BaseModel):
+    batch: HistoryBatchSummary
+    items: list[JobResponse] = Field(default_factory=list)
+    total: int
+    offset: int
+    limit: int
+    has_more: bool = False

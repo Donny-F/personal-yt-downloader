@@ -237,7 +237,8 @@ Interactive Swagger documentation is available at `http://localhost:8000/docs` w
 | `POST` | `/api/v1/batches/{id}/cancel` | Cancel all queued or active jobs in a batch |
 | `POST` | `/api/v1/batches/{id}/retry-failed` | Re-queue all failed or cancelled jobs in a batch |
 | `GET` | `/api/v1/batches/{id}/zip` | Download all completed files in a batch as a `.zip` archive |
-| `GET` | `/api/v1/history` | Paginated, filterable job history (`limit`, `offset`, `status`, `media_type`, `q`, `created_after`, `created_before`) with playlist batch summaries |
+| `GET` | `/api/v1/history` | Group-level paginated, filterable download history (`limit`, `offset`, `batch_preview_limit`, `status`, `media_type`, `q`, `created_after`, `created_before`) where each playlist counts as one entry |
+| `GET` | `/api/v1/history/batches/{id}/jobs` | Paginated, filterable track list inside a playlist history entry (`limit`, `offset`, and matching history filters) |
 | `DELETE` | `/api/v1/history/{id}` | Delete a history entry (and remove its disk file if unreferenced) |
 
 ### Example Request
