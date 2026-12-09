@@ -3,6 +3,7 @@ import type {
   BatchResponse,
   BatchStatus,
   DownloadRequest,
+  HistoryBatchJobsResponse,
   HistoryResponse,
   InfoRequest,
   InfoResponse,
@@ -48,6 +49,17 @@ export interface HealthResponse {
 }
 
 export interface HistoryQueryParams {
+  limit?: number;
+  offset?: number;
+  batch_preview_limit?: number;
+  status?: string;
+  media_type?: string;
+  q?: string;
+  created_after?: string;
+  created_before?: string;
+}
+
+export interface HistoryBatchJobsQueryParams {
   limit?: number;
   offset?: number;
   status?: string;
@@ -371,12 +383,15 @@ export function subscribeBatchEvents(
   return cleanup;
 }
 
-export async function getHistory(
+function buildHistorySearchParams(
   params?: HistoryQueryParams,
-): Promise<HistoryResponse> {
+): URLSearchParams {
   const search = new URLSearchParams();
   if (params?.limit != null) search.set("limit", String(params.limit));
   if (params?.offset != null) search.set("offset", String(params.offset));
+  if (params?.batch_preview_limit != null) {
+    search.set("batch_preview_limit", String(params.batch_preview_limit));
+  }
   if (params?.status && params.status !== "all") {
     search.set("status", params.status);
   }
@@ -392,10 +407,29 @@ export async function getHistory(
   if (params?.created_before) {
     search.set("created_before", params.created_before);
   }
-  const qs = search.toString();
+  return search;
+}
+
+export async function getHistory(
+  params?: HistoryQueryParams,
+): Promise<HistoryResponse> {
+  const qs = buildHistorySearchParams(params).toString();
   return apiRequest<HistoryResponse>(`/api/v1/history${qs ? `?${qs}` : ""}`, {
     method: "GET",
   });
+}
+
+export async function getHistoryBatchJobs(
+  batchId: string,
+  params?: HistoryBatchJobsQueryParams,
+): Promise<HistoryBatchJobsResponse> {
+  const qs = buildHistorySearchParams(params).toString();
+  return apiRequest<HistoryBatchJobsResponse>(
+    `/api/v1/history/batches/${encodeURIComponent(batchId)}/jobs${qs ? `?${qs}` : ""}`,
+    {
+      method: "GET",
+    },
+  );
 }
 
 export async function deleteHistoryItem(

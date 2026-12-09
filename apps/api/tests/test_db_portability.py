@@ -179,3 +179,43 @@ def test_ensure_schema_columns_backfills_legacy_db_and_alembic_stays_idempotent(
 
     # Running Alembic upgrade to head after startup backfill must succeed cleanly
     command.upgrade(_make_alembic_config(db_url), "head")
+
+
+def test_grouped_history_queries_compile_for_both_sqlite_and_postgresql() -> None:
+    """Guardrail: grouped history pagination & preview queries must compile on SQLite and Postgres."""
+    from sqlalchemy import or_
+
+    from app.models import Batch, Job
+    from app.routers.history import (
+        build_batch_preview_jobs_query,
+        build_grouped_history_queries,
+    )
+
+    filters = [
+        Job.media_type == "mp3",
+        or_(Job.title.ilike("%test%"), Batch.title.ilike("%test%")),
+    ]
+    totals_stmt, page_stmt = build_grouped_history_queries(
+        filters,
+        needs_batch_join=True,
+        limit=15,
+        offset=30,
+    )
+    preview_stmt = build_batch_preview_jobs_query(
+        ["batch1", "batch2"],
+        filters,
+        needs_batch_join=True,
+        preview_limit=15,
+    )
+
+    for dialect in (sqlite.dialect(), postgresql.dialect()):
+        totals_sql = str(totals_stmt.compile(dialect=dialect))
+        page_sql = str(page_stmt.compile(dialect=dialect))
+        preview_sql = str(preview_stmt.compile(dialect=dialect))
+
+        assert "GROUP BY" in totals_sql
+        assert "GROUP BY" in page_sql
+        assert "LIMIT" in page_sql
+        assert "OFFSET" in page_sql
+        assert "row_number() OVER" in preview_sql
+

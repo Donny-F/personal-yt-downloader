@@ -6,7 +6,8 @@ import { toast } from "sonner";
 import type {
   BatchResponse,
   DownloadOption,
-  HistoryBatchSummary,
+  HistoryEntry,
+  HistoryPageSize,
   InfoMode,
   InfoResponse,
   JobResponse,
@@ -22,6 +23,7 @@ import {
   fetchMediaInfo,
   getBatch,
   getHistory,
+  getHistoryBatchJobs,
   getJob,
   isTerminalBatchStatus,
   isTerminalJobStatus,
@@ -70,9 +72,161 @@ import { VideoPreviewCard } from "@/components/video-preview-card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 
-const HISTORY_PAGE_SIZE = 15;
+const HISTORY_BATCH_PREVIEW_LIMIT = 15;
 const MAX_RECENT_QUEUE_JOBS = 12;
 const MAX_RECENT_BATCHES = 6;
+
+function updateJobInHistoryEntries(
+  entries: HistoryEntry[],
+  updatedJob: JobResponse,
+): HistoryEntry[] {
+  let changed = false;
+  const next = entries.map((entry) => {
+    if (entry.kind === "single") {
+      if (entry.job.id !== updatedJob.id) return entry;
+      changed = true;
+      return { ...entry, job: updatedJob };
+    }
+    const idx = entry.jobs.findIndex((job) => job.id === updatedJob.id);
+    if (idx === -1) return entry;
+    changed = true;
+    const nextJobs = [...entry.jobs];
+    nextJobs[idx] = updatedJob;
+    return { ...entry, jobs: nextJobs };
+  });
+  return changed ? next : entries;
+}
+
+function removeJobFromHistoryEntries(
+  entries: HistoryEntry[],
+  jobId: string,
+): { entries: HistoryEntry[]; removedEntry: boolean; removedJob: boolean } {
+  let removedEntry = false;
+  let removedJob = false;
+  const next: HistoryEntry[] = [];
+
+  for (const entry of entries) {
+    if (entry.kind === "single") {
+      if (entry.job.id === jobId) {
+        removedEntry = true;
+        removedJob = true;
+        continue;
+      }
+      next.push(entry);
+      continue;
+    }
+
+    const hadJob = entry.jobs.some((job) => job.id === jobId);
+    if (!hadJob) {
+      next.push(entry);
+      continue;
+    }
+
+    removedJob = true;
+    const filteredJobs = entry.jobs.filter((job) => job.id !== jobId);
+    const nextMatchedCount = Math.max(0, entry.matched_count - 1);
+    const nextTotalItems = Math.max(0, entry.batch.total_items - 1);
+    if (nextMatchedCount === 0) {
+      removedEntry = true;
+      continue;
+    }
+    next.push({
+      ...entry,
+      jobs: filteredJobs,
+      matched_count: nextMatchedCount,
+      has_more_jobs: filteredJobs.length < nextMatchedCount,
+      batch: {
+        ...entry.batch,
+        total_items: nextTotalItems,
+      },
+    });
+  }
+
+  return {
+    entries: removedJob ? next : entries,
+    removedEntry,
+    removedJob,
+  };
+}
+
+function applyJobSyncToHistoryEntries(
+  entries: HistoryEntry[],
+  updatedJobs: Map<string, JobResponse>,
+  missingJobIds: Set<string>,
+): HistoryEntry[] {
+  let changed = false;
+  const next: HistoryEntry[] = [];
+
+  for (const entry of entries) {
+    if (entry.kind === "single") {
+      if (missingJobIds.has(entry.job.id)) {
+        changed = true;
+        continue;
+      }
+      const fresh = updatedJobs.get(entry.job.id);
+      if (
+        fresh &&
+        entry.job.status === "completed" &&
+        fresh.status === "completed" &&
+        (entry.job.file_available !== fresh.file_available ||
+          entry.job.expired_reason !== fresh.expired_reason ||
+          entry.job.download_url !== fresh.download_url ||
+          entry.job.updated_at !== fresh.updated_at)
+      ) {
+        changed = true;
+        next.push({ ...entry, job: fresh });
+      } else {
+        next.push(entry);
+      }
+      continue;
+    }
+
+    let batchChanged = false;
+    const nextJobs: JobResponse[] = [];
+    let removedFromBatch = 0;
+    for (const existing of entry.jobs) {
+      if (missingJobIds.has(existing.id)) {
+        batchChanged = true;
+        removedFromBatch += 1;
+        continue;
+      }
+      const fresh = updatedJobs.get(existing.id);
+      if (
+        fresh &&
+        existing.status === "completed" &&
+        fresh.status === "completed" &&
+        (existing.file_available !== fresh.file_available ||
+          existing.expired_reason !== fresh.expired_reason ||
+          existing.download_url !== fresh.download_url ||
+          existing.updated_at !== fresh.updated_at)
+      ) {
+        batchChanged = true;
+        nextJobs.push(fresh);
+      } else {
+        nextJobs.push(existing);
+      }
+    }
+
+    if (!batchChanged) {
+      next.push(entry);
+      continue;
+    }
+
+    changed = true;
+    const nextMatched = Math.max(0, entry.matched_count - removedFromBatch);
+    if (nextMatched === 0) {
+      continue;
+    }
+    next.push({
+      ...entry,
+      jobs: nextJobs,
+      matched_count: nextMatched,
+      has_more_jobs: nextJobs.length < nextMatched,
+    });
+  }
+
+  return changed ? next : entries;
+}
 
 function getErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof ApiError) return error.message;
@@ -184,12 +338,13 @@ export function DownloaderWorkspace() {
     return map;
   }, [personalQueue.batches]);
 
-  // Persistent history state
-  const [historyItems, setHistoryItems] = React.useState<JobResponse[]>([]);
-  const [historyBatches, setHistoryBatches] = React.useState<
-    Record<string, HistoryBatchSummary>
-  >({});
+  // Persistent history state (group-level paginated)
+  const historyPageSize = userPreferences.historyPageSize;
+  const [historyEntries, setHistoryEntries] = React.useState<HistoryEntry[]>(
+    [],
+  );
   const [historyTotal, setHistoryTotal] = React.useState(0);
+  const [historyTotalJobs, setHistoryTotalJobs] = React.useState(0);
   const [historyOffset, setHistoryOffset] = React.useState(0);
   const [historySearch, setHistorySearch] = React.useState("");
   const [debouncedHistorySearch, setDebouncedHistorySearch] =
@@ -201,6 +356,9 @@ export function DownloaderWorkspace() {
   const [historyCustomFrom, setHistoryCustomFrom] = React.useState("");
   const [historyCustomTo, setHistoryCustomTo] = React.useState("");
   const [isHistoryLoading, setIsHistoryLoading] = React.useState(true);
+  const [loadingHistoryBatchIds, setLoadingHistoryBatchIds] = React.useState<
+    Set<string>
+  >(() => new Set());
   const [historyError, setHistoryError] = React.useState<string | null>(null);
   const [historyRefreshTick, setHistoryRefreshTick] = React.useState(0);
 
@@ -214,8 +372,15 @@ export function DownloaderWorkspace() {
   const announcedTerminalRef = React.useRef<Set<string>>(new Set());
   const autoDownloadedRef = React.useRef<Set<string>>(new Set());
   const historyReqIdRef = React.useRef(0);
+  const historyEntriesRef = React.useRef<HistoryEntry[]>([]);
+  const historyQueryKeyRef = React.useRef("");
+  const loadedBatchCountsRef = React.useRef<Map<string, number>>(new Map());
   const queueJobsRef = React.useRef<JobResponse[]>([]);
   const batchesRef = React.useRef<BatchResponse[]>([]);
+
+  React.useEffect(() => {
+    historyEntriesRef.current = historyEntries;
+  }, [historyEntries]);
 
   React.useEffect(() => {
     queueJobsRef.current = queueJobs;
@@ -316,6 +481,12 @@ export function DownloaderWorkspace() {
   React.useEffect(() => {
     let active = true;
     const reqId = ++historyReqIdRef.current;
+    const queryKey = `${historyPageSize}|${historyOffset}|${historyMediaType}|${historyStatus}|${debouncedHistorySearch}|${historyDatePreset}|${historyCustomFrom}|${historyCustomTo}`;
+    const isSameQuery = historyQueryKeyRef.current === queryKey;
+    historyQueryKeyRef.current = queryKey;
+    if (!isSameQuery) {
+      loadedBatchCountsRef.current.clear();
+    }
 
     const loadHistory = async () => {
       try {
@@ -325,21 +496,108 @@ export function DownloaderWorkspace() {
           historyCustomTo,
         );
         const res = await getHistory({
-          limit: HISTORY_PAGE_SIZE,
+          limit: historyPageSize,
           offset: historyOffset,
+          batch_preview_limit: HISTORY_BATCH_PREVIEW_LIMIT,
           media_type: historyMediaType,
           status: historyStatus,
           q: debouncedHistorySearch,
           ...dateRange,
         });
         if (!active || reqId !== historyReqIdRef.current) return;
-        setHistoryItems(res.items);
-        setHistoryBatches(res.batches ?? {});
+
+        // If deleting entries emptied the current page, snap back to the last valid page
+        if (res.entries.length === 0 && historyOffset > 0 && res.total > 0) {
+          const lastValidOffset =
+            Math.floor((res.total - 1) / historyPageSize) * historyPageSize;
+          setHistoryOffset(lastValidOffset);
+          return;
+        }
+
+        let nextEntries = res.entries;
+
+        // On background refreshes for the same page/filters, preserve expanded batches
+        // that the user already loaded additional tracks for
+        if (isSameQuery && loadedBatchCountsRef.current.size > 0) {
+          const batchesToTopUp = nextEntries.filter(
+            (entry): entry is Extract<HistoryEntry, { kind: "batch" }> => {
+              if (entry.kind !== "batch" || !entry.has_more_jobs) return false;
+              const prevLoaded = loadedBatchCountsRef.current.get(
+                entry.batch.id,
+              );
+              return (
+                prevLoaded != null && prevLoaded > entry.jobs.length
+              );
+            },
+          );
+
+          if (batchesToTopUp.length > 0) {
+            const expandedResults = await Promise.allSettled(
+              batchesToTopUp.map((entry) => {
+                const targetCount = Math.min(
+                  loadedBatchCountsRef.current.get(entry.batch.id) ??
+                    entry.jobs.length,
+                  100,
+                );
+                return getHistoryBatchJobs(entry.batch.id, {
+                  limit: targetCount,
+                  offset: 0,
+                  media_type: historyMediaType,
+                  status: historyStatus,
+                  q: debouncedHistorySearch,
+                  ...dateRange,
+                });
+              }),
+            );
+            if (!active || reqId !== historyReqIdRef.current) return;
+
+            const refreshedByBatchId = new Map<
+              string,
+              { jobs: JobResponse[]; total: number; hasMore: boolean }
+            >();
+            expandedResults.forEach((result, idx) => {
+              if (result.status === "fulfilled") {
+                const batchId = batchesToTopUp[idx].batch.id;
+                refreshedByBatchId.set(batchId, {
+                  jobs: result.value.items,
+                  total: result.value.total,
+                  hasMore: result.value.has_more,
+                });
+              }
+            });
+
+            if (refreshedByBatchId.size > 0) {
+              nextEntries = nextEntries.map((entry) => {
+                if (entry.kind !== "batch") return entry;
+                const refreshed = refreshedByBatchId.get(entry.batch.id);
+                if (!refreshed) return entry;
+                return {
+                  ...entry,
+                  jobs: refreshed.jobs,
+                  matched_count: refreshed.total,
+                  has_more_jobs: refreshed.hasMore,
+                };
+              });
+            }
+          }
+        }
+
+        setHistoryEntries(nextEntries);
         setHistoryTotal(res.total);
+        setHistoryTotalJobs(res.total_jobs);
         setHistoryError(null);
 
         // Keep completed items in the Live Queue aligned with fresh history state
-        const freshById = new Map(res.items.map((item) => [item.id, item]));
+        const freshById = new Map<string, JobResponse>();
+        for (const entry of nextEntries) {
+          if (entry.kind === "single") {
+            freshById.set(entry.job.id, entry.job);
+          } else {
+            for (const job of entry.jobs) {
+              freshById.set(job.id, job);
+            }
+          }
+        }
         setQueueJobs((prev) => {
           let changed = false;
           const next = prev.map((existing) => {
@@ -376,6 +634,7 @@ export function DownloaderWorkspace() {
       active = false;
     };
   }, [
+    historyPageSize,
     historyOffset,
     historyMediaType,
     historyStatus,
@@ -492,28 +751,9 @@ export function DownloaderWorkspace() {
           return changed ? next : prev;
         });
 
-        setHistoryItems((prev) => {
-          let changed = false;
-          const next = prev
-            .filter((existing) => !missingJobIds.has(existing.id))
-            .map((existing) => {
-              const fresh = updatedJobs.get(existing.id);
-              if (
-                fresh &&
-                existing.status === "completed" &&
-                fresh.status === "completed" &&
-                (existing.file_available !== fresh.file_available ||
-                  existing.expired_reason !== fresh.expired_reason ||
-                  existing.download_url !== fresh.download_url ||
-                  existing.updated_at !== fresh.updated_at)
-              ) {
-                changed = true;
-                return fresh;
-              }
-              return existing;
-            });
-          return changed || next.length !== prev.length ? next : prev;
-        });
+        setHistoryEntries((prev) =>
+          applyJobSyncToHistoryEntries(prev, updatedJobs, missingJobIds),
+        );
       }
 
       if (updatedBatches.size > 0 || missingBatchIds.size > 0) {
@@ -554,13 +794,7 @@ export function DownloaderWorkspace() {
   const applyJobUpdate = React.useCallback(
     (updatedJob: JobResponse) => {
       setQueueJobs((prev) => upsertJobList(prev, updatedJob));
-      setHistoryItems((prev) => {
-        const idx = prev.findIndex((item) => item.id === updatedJob.id);
-        if (idx === -1) return prev;
-        const copy = [...prev];
-        copy[idx] = updatedJob;
-        return copy;
-      });
+      setHistoryEntries((prev) => updateJobInHistoryEntries(prev, updatedJob));
 
       if (isTerminalJobStatus(updatedJob.status)) {
         closeJobStream(updatedJob.id);
@@ -1413,11 +1647,7 @@ export function DownloaderWorkspace() {
             ? prev.map((item) => (item.id === latest.id ? latest : item))
             : prev,
         );
-        setHistoryItems((prev) =>
-          prev.some((item) => item.id === latest.id)
-            ? prev.map((item) => (item.id === latest.id ? latest : item))
-            : prev,
-        );
+        setHistoryEntries((prev) => updateJobInHistoryEntries(prev, latest));
 
         const href = resolveFileUrl(latest.download_url);
         if (!latest.file_available || !href) {
@@ -1455,7 +1685,9 @@ export function DownloaderWorkspace() {
           closeJobStream(job.id);
           updatePersonalQueue((prev) => removeTrackedJob(prev, job.id));
           setQueueJobs((prev) => prev.filter((item) => item.id !== job.id));
-          setHistoryItems((prev) => prev.filter((item) => item.id !== job.id));
+          setHistoryEntries(
+            (prev) => removeJobFromHistoryEntries(prev, job.id).entries,
+          );
           toast.error("Download not found", {
             description: `"${job.title}" was already deleted from history.`,
           });
@@ -1610,8 +1842,19 @@ export function DownloaderWorkspace() {
               : batch,
           ),
         );
-        setHistoryItems((prev) => prev.filter((item) => item.id !== jobId));
-        setHistoryTotal((prev) => Math.max(0, prev - 1));
+        const deletionPreview = removeJobFromHistoryEntries(
+          historyEntriesRef.current,
+          jobId,
+        );
+        setHistoryEntries(
+          (prev) => removeJobFromHistoryEntries(prev, jobId).entries,
+        );
+        if (deletionPreview.removedEntry) {
+          setHistoryTotal((prev) => Math.max(0, prev - 1));
+        }
+        if (deletionPreview.removedJob) {
+          setHistoryTotalJobs((prev) => Math.max(0, prev - 1));
+        }
         toast.success("Removed from download history");
         announce("Removed item from download history");
         triggerHistoryRefresh(false);
@@ -1669,6 +1912,95 @@ export function DownloaderWorkspace() {
     setIsHistoryLoading(true);
     setHistoryOffset(nextOffset);
   }, []);
+
+  const handleHistoryPageSizeChange = React.useCallback(
+    (nextSize: HistoryPageSize) => {
+      if (nextSize === historyPageSize) return;
+      setIsHistoryLoading(true);
+      patchUserPreferences({ historyPageSize: nextSize });
+      setHistoryOffset(0);
+    },
+    [historyPageSize],
+  );
+
+  const handleLoadMoreBatchJobs = React.useCallback(
+    async (batchId: string, count: number) => {
+      const targetEntry = historyEntriesRef.current.find(
+        (entry): entry is Extract<HistoryEntry, { kind: "batch" }> =>
+          entry.kind === "batch" && entry.batch.id === batchId,
+      );
+      if (!targetEntry || !targetEntry.has_more_jobs) return;
+
+      const capturedQueryKey = historyQueryKeyRef.current;
+      const offset = targetEntry.jobs.length;
+
+      setLoadingHistoryBatchIds((prev) => {
+        const next = new Set(prev);
+        next.add(batchId);
+        return next;
+      });
+
+      try {
+        const dateRange = resolveHistoryDateRange(
+          historyDatePreset,
+          historyCustomFrom,
+          historyCustomTo,
+        );
+        const res = await getHistoryBatchJobs(batchId, {
+          limit: Math.max(1, Math.min(count, 100)),
+          offset,
+          media_type: historyMediaType,
+          status: historyStatus,
+          q: debouncedHistorySearch,
+          ...dateRange,
+        });
+
+        if (capturedQueryKey !== historyQueryKeyRef.current) return;
+
+        setHistoryEntries((prev) =>
+          prev.map((entry) => {
+            if (entry.kind !== "batch" || entry.batch.id !== batchId) {
+              return entry;
+            }
+            const existingIds = new Set(entry.jobs.map((job) => job.id));
+            const appended = res.items.filter(
+              (job) => !existingIds.has(job.id),
+            );
+            const mergedJobs = [...entry.jobs, ...appended];
+            loadedBatchCountsRef.current.set(batchId, mergedJobs.length);
+            return {
+              ...entry,
+              batch: res.batch,
+              jobs: mergedJobs,
+              matched_count: res.total,
+              has_more_jobs: res.has_more && mergedJobs.length < res.total,
+            };
+          }),
+        );
+      } catch (error) {
+        toast.error("Could not load playlist tracks", {
+          description: getErrorMessage(
+            error,
+            "Failed to load more tracks for this playlist.",
+          ),
+        });
+      } finally {
+        setLoadingHistoryBatchIds((prev) => {
+          const next = new Set(prev);
+          next.delete(batchId);
+          return next;
+        });
+      }
+    },
+    [
+      debouncedHistorySearch,
+      historyCustomFrom,
+      historyCustomTo,
+      historyDatePreset,
+      historyMediaType,
+      historyStatus,
+    ],
+  );
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -1793,10 +2125,10 @@ export function DownloaderWorkspace() {
         />
 
         <HistoryPanel
-          items={historyItems}
-          batches={historyBatches}
+          entries={historyEntries}
           total={historyTotal}
-          limit={HISTORY_PAGE_SIZE}
+          totalJobs={historyTotalJobs}
+          limit={historyPageSize}
           offset={historyOffset}
           searchQuery={historySearch}
           mediaTypeFilter={historyMediaType}
@@ -1808,12 +2140,17 @@ export function DownloaderWorkspace() {
           error={historyError}
           busyJobIds={busyJobIds}
           busyBatchIds={busyBatchIds}
+          loadingBatchIds={loadingHistoryBatchIds}
           onSearchChange={setHistorySearch}
           onMediaTypeFilterChange={handleMediaTypeFilterChange}
           onStatusFilterChange={handleStatusFilterChange}
           onDatePresetChange={handleDatePresetChange}
           onCustomDateRangeChange={handleCustomDateRangeChange}
           onOffsetChange={handleHistoryOffsetChange}
+          onLimitChange={handleHistoryPageSizeChange}
+          onLoadMoreBatchJobs={(batchId, count) =>
+            void handleLoadMoreBatchJobs(batchId, count)
+          }
           onRefresh={() => {
             triggerHistoryRefresh(true);
             void syncCompletedQueueItems();

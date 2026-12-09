@@ -25,8 +25,12 @@ import {
   Zap,
 } from "lucide-react";
 import {
+  HISTORY_PAGE_SIZE_OPTIONS,
   formatBytes,
+  type HistoryBatchEntry,
   type HistoryBatchSummary,
+  type HistoryEntry,
+  type HistoryPageSize,
   type JobResponse,
 } from "@yt-downloader/shared";
 import { resolveFileUrl } from "@/lib/api";
@@ -79,10 +83,10 @@ import {
 } from "@/components/ui/tooltip";
 
 interface HistoryPanelProps {
-  items: JobResponse[];
-  batches: Record<string, HistoryBatchSummary>;
+  entries: HistoryEntry[];
   total: number;
-  limit: number;
+  totalJobs: number;
+  limit: HistoryPageSize;
   offset: number;
   searchQuery: string;
   mediaTypeFilter: string;
@@ -94,12 +98,15 @@ interface HistoryPanelProps {
   error: string | null;
   busyJobIds: Set<string>;
   busyBatchIds: Set<string>;
+  loadingBatchIds: Set<string>;
   onSearchChange: (q: string) => void;
   onMediaTypeFilterChange: (value: string) => void;
   onStatusFilterChange: (value: string) => void;
   onDatePresetChange: (preset: HistoryDatePreset) => void;
   onCustomDateRangeChange: (from: string, to: string) => void;
   onOffsetChange: (offset: number) => void;
+  onLimitChange: (limit: HistoryPageSize) => void;
+  onLoadMoreBatchJobs: (batchId: string, count: number) => void;
   onRefresh: () => void;
   onDownloadJob: (job: JobResponse) => void;
   onDownloadBatchZip: (batch: HistoryBatchSummary) => void;
@@ -107,47 +114,12 @@ interface HistoryPanelProps {
   onDeleteJob: (jobId: string) => void;
 }
 
-type HistoryDisplayGroup =
-  | { kind: "single"; job: JobResponse }
-  | { kind: "batch"; batch: HistoryBatchSummary; jobs: JobResponse[] };
-
-function groupHistoryItems(
-  items: JobResponse[],
-  batches: Record<string, HistoryBatchSummary>,
-): HistoryDisplayGroup[] {
-  const groups: HistoryDisplayGroup[] = [];
-  const batchGroupsById = new Map<
-    string,
-    Extract<HistoryDisplayGroup, { kind: "batch" }>
-  >();
-
-  for (const job of items) {
-    const batch = job.batch_id ? batches[job.batch_id] : undefined;
-    if (!batch) {
-      groups.push({ kind: "single", job });
-      continue;
-    }
-    const existing = batchGroupsById.get(batch.id);
-    if (existing) {
-      existing.jobs.push(job);
-    } else {
-      const nextGroup: Extract<HistoryDisplayGroup, { kind: "batch" }> = {
-        kind: "batch",
-        batch,
-        jobs: [job],
-      };
-      batchGroupsById.set(batch.id, nextGroup);
-      groups.push(nextGroup);
-    }
-  }
-
-  return groups;
-}
+const BATCH_LOAD_MORE_STEP = 25;
 
 export function HistoryPanel({
-  items,
-  batches,
+  entries,
   total,
+  totalJobs,
   limit,
   offset,
   searchQuery,
@@ -160,12 +132,15 @@ export function HistoryPanel({
   error,
   busyJobIds,
   busyBatchIds,
+  loadingBatchIds,
   onSearchChange,
   onMediaTypeFilterChange,
   onStatusFilterChange,
   onDatePresetChange,
   onCustomDateRangeChange,
   onOffsetChange,
+  onLimitChange,
+  onLoadMoreBatchJobs,
   onRefresh,
   onDownloadJob,
   onDownloadBatchZip,
@@ -178,25 +153,44 @@ export function HistoryPanel({
   const dateSelectId = React.useId();
   const customFromId = React.useId();
   const customToId = React.useId();
+  const pageSizeSelectId = React.useId();
   const nowMs = useNow();
 
-  // Playlist accordions start open by default; track only manually collapsed batch IDs
-  const [collapsedBatchIds, setCollapsedBatchIds] = React.useState<Set<string>>(
-    () => new Set(),
-  );
+  // Playlist accordions default to collapsed unless a targeted filter narrows them;
+  // manual toggles persist across background refreshes and reset when filters or page change.
+  const filterResetKey = `${searchQuery}|${mediaTypeFilter}|${statusFilter}|${datePreset}|${customDateFrom}|${customDateTo}|${offset}|${limit}`;
+  const [overrideState, setOverrideState] = React.useState<{
+    key: string;
+    map: Record<string, boolean>;
+  }>({ key: filterResetKey, map: {} });
+  const expandedOverrides =
+    overrideState.key === filterResetKey ? overrideState.map : {};
+
   const [customPopoverOpen, setCustomPopoverOpen] = React.useState(false);
   const [draftFrom, setDraftFrom] = React.useState(customDateFrom);
   const [draftTo, setDraftTo] = React.useState(customDateTo);
 
-  const toggleBatchAccordion = (batchId: string) => {
-    setCollapsedBatchIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(batchId)) {
-        next.delete(batchId);
-      } else {
-        next.add(batchId);
-      }
-      return next;
+  const shouldAutoExpandBatch = (entry: HistoryBatchEntry): boolean => {
+    if (searchQuery.trim() && entry.matched_count <= 5) return true;
+    if (
+      statusFilter !== "all" &&
+      entry.matched_count < entry.batch.total_items
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const toggleBatchAccordion = (batchId: string, currentlyOpen: boolean) => {
+    setOverrideState((prev) => {
+      const base = prev.key === filterResetKey ? prev.map : {};
+      return {
+        key: filterResetKey,
+        map: {
+          ...base,
+          [batchId]: !currentlyOpen,
+        },
+      };
     });
   };
 
@@ -255,13 +249,10 @@ export function HistoryPanel({
     setCustomPopoverOpen(false);
   };
 
-  const displayGroups = React.useMemo(
-    () => groupHistoryItems(items, batches),
-    [items, batches],
-  );
-
   const rangeStart = total === 0 ? 0 : offset + 1;
-  const rangeEnd = Math.min(offset + items.length, total);
+  const rangeEnd = Math.min(offset + entries.length, total);
+  const totalPages = total === 0 ? 1 : Math.ceil(total / limit);
+  const currentPage = Math.min(totalPages, Math.floor(offset / limit) + 1);
   const canPrev = offset > 0;
   const canNext = offset + limit < total;
 
@@ -565,6 +556,11 @@ export function HistoryPanel({
           <Badge variant="secondary" className="font-mono text-xs tabular-nums">
             {total}
           </Badge>
+          {totalJobs > total ? (
+            <span className="font-mono text-xs text-muted-foreground tabular-nums">
+              ({totalJobs} total items)
+            </span>
+          ) : null}
         </div>
 
         <Button
@@ -870,7 +866,7 @@ export function HistoryPanel({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading && items.length === 0 ? (
+            {isLoading && entries.length === 0 ? (
               Array.from({ length: 4 }).map((_, idx) => (
                 <TableRow key={idx}>
                   <TableCell className="pl-4">
@@ -902,7 +898,7 @@ export function HistoryPanel({
                   </TableCell>
                 </TableRow>
               ))
-            ) : items.length === 0 ? (
+            ) : entries.length === 0 ? (
               <TableRow className="hover:bg-transparent">
                 <TableCell colSpan={6} className="py-10 text-center">
                   <div className="flex flex-col items-center justify-center gap-2">
@@ -935,20 +931,28 @@ export function HistoryPanel({
                 </TableCell>
               </TableRow>
             ) : (
-              displayGroups.map((group) => {
-                if (group.kind === "single") {
-                  return renderJobRow(group.job, false);
+              entries.map((entry) => {
+                if (entry.kind === "single") {
+                  return renderJobRow(entry.job, false);
                 }
 
-                const { batch, jobs: batchJobs } = group;
-                const isOpen = !collapsedBatchIds.has(batch.id);
+                const { batch, jobs: batchJobs } = entry;
+                const isOpen =
+                  expandedOverrides[batch.id] ?? shouldAutoExpandBatch(entry);
                 const playlistHref = resolveYouTubePlaylistUrl(
                   batch.source_url,
                   batch.playlist_id,
                 );
                 const zipHref = resolveFileUrl(batch.zip_download_url);
                 const isBatchBusy = busyBatchIds.has(batch.id);
-                const showingSubset = batchJobs.length < batch.total_items;
+                const isLoadingMore = loadingBatchIds.has(batch.id);
+                const showingFilteredSubset =
+                  entry.matched_count < batch.total_items;
+                const remaining = Math.max(
+                  0,
+                  entry.matched_count - batchJobs.length,
+                );
+                const nextLoadCount = Math.min(BATCH_LOAD_MORE_STEP, remaining);
 
                 return (
                   <React.Fragment key={`batch-group-${batch.id}`}>
@@ -960,7 +964,9 @@ export function HistoryPanel({
                               type="button"
                               variant="ghost"
                               size="icon-xs"
-                              onClick={() => toggleBatchAccordion(batch.id)}
+                              onClick={() =>
+                                toggleBatchAccordion(batch.id, isOpen)
+                              }
                               aria-expanded={isOpen}
                               aria-label={`${isOpen ? "Collapse" : "Expand"} playlist ${batch.title}`}
                               className="shrink-0 text-muted-foreground hover:text-foreground"
@@ -1009,10 +1015,10 @@ export function HistoryPanel({
                               variant="secondary"
                               className="h-5 shrink-0 font-mono text-[10px] tabular-nums"
                             >
-                              {showingSubset
-                                ? `${batchJobs.length} of ${batch.total_items} tracks`
-                                : `${batchJobs.length} ${
-                                    batchJobs.length === 1 ? "track" : "tracks"
+                              {showingFilteredSubset
+                                ? `${entry.matched_count} of ${batch.total_items} tracks`
+                                : `${batch.total_items} ${
+                                    batch.total_items === 1 ? "track" : "tracks"
                                   }`}
                             </Badge>
 
@@ -1022,9 +1028,37 @@ export function HistoryPanel({
                             >
                               {batch.media_type} {batch.requested_quality}
                             </Badge>
+
+                            {batch.failed_items > 0 ? (
+                              <Badge
+                                variant="destructive"
+                                className="hidden h-5 shrink-0 font-mono text-[10px] tabular-nums md:inline-flex"
+                              >
+                                {batch.failed_items} failed
+                              </Badge>
+                            ) : null}
                           </div>
 
-                          <div className="flex shrink-0 items-center gap-1.5">
+                          <div className="flex shrink-0 items-center gap-2">
+                            <span className="hidden text-xs text-muted-foreground tabular-nums sm:inline">
+                              <InfoTooltip
+                                side="top"
+                                content={formatExactTimestamp(entry.created_at)}
+                              >
+                                <button
+                                  type="button"
+                                  className="cursor-pointer rounded-sm text-left underline decoration-muted-foreground/40 decoration-dotted underline-offset-2 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                >
+                                  {nowMs != null
+                                    ? formatRelativeTime(
+                                        entry.created_at,
+                                        nowMs,
+                                      )
+                                    : "—"}
+                                </button>
+                              </InfoTooltip>
+                            </span>
+
                             {batch.zip_ready && zipHref ? (
                               <Button
                                 type="button"
@@ -1054,7 +1088,11 @@ export function HistoryPanel({
                               type="button"
                               variant="ghost"
                               size="xs"
-                              onClick={() => toggleBatchAccordion(batch.id)}
+                              aria-expanded={isOpen}
+                              aria-label={`${isOpen ? "Hide" : "Show"} tracks in ${batch.title}`}
+                              onClick={() =>
+                                toggleBatchAccordion(batch.id, isOpen)
+                              }
                               className="text-xs text-muted-foreground hover:text-foreground"
                             >
                               {isOpen ? "Hide" : "Show"}
@@ -1064,9 +1102,68 @@ export function HistoryPanel({
                       </TableCell>
                     </TableRow>
 
-                    {isOpen
-                      ? batchJobs.map((job) => renderJobRow(job, true))
-                      : null}
+                    {isOpen ? (
+                      <>
+                        {batchJobs.map((job) => renderJobRow(job, true))}
+                        {entry.has_more_jobs && remaining > 0 ? (
+                          <TableRow className="bg-muted/15 hover:bg-muted/25">
+                            <TableCell
+                              colSpan={6}
+                              className="border-l-2 border-l-primary/35 py-2 pr-4 pl-7 sm:pl-9"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                                <span className="font-mono tabular-nums">
+                                  Showing {batchJobs.length} of{" "}
+                                  {entry.matched_count}{" "}
+                                  {entry.matched_count === 1
+                                    ? "track"
+                                    : "tracks"}
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="xs"
+                                    disabled={isLoadingMore}
+                                    aria-label={`Load ${nextLoadCount} more tracks in ${batch.title}`}
+                                    onClick={() =>
+                                      onLoadMoreBatchJobs(
+                                        batch.id,
+                                        nextLoadCount,
+                                      )
+                                    }
+                                    className="gap-1.5"
+                                  >
+                                    {isLoadingMore ? (
+                                      <Loader2
+                                        aria-hidden="true"
+                                        className="size-3 animate-spin"
+                                      />
+                                    ) : null}
+                                    Load {nextLoadCount} more
+                                  </Button>
+                                  {remaining > BATCH_LOAD_MORE_STEP &&
+                                  remaining <= 100 ? (
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="xs"
+                                      disabled={isLoadingMore}
+                                      aria-label={`Show all ${remaining} remaining tracks in ${batch.title}`}
+                                      onClick={() =>
+                                        onLoadMoreBatchJobs(batch.id, remaining)
+                                      }
+                                    >
+                                      Show all ({remaining})
+                                    </Button>
+                                  ) : null}
+                                </div>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        ) : null}
+                      </>
+                    ) : null}
                   </React.Fragment>
                 );
               })
@@ -1074,34 +1171,86 @@ export function HistoryPanel({
           </TableBody>
         </Table>
 
-        {total > limit ? (
-          <div className="flex items-center justify-between border-t border-border bg-muted/30 px-4 py-2.5 text-xs text-muted-foreground">
+        {total > 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-muted/30 px-4 py-2.5 text-xs text-muted-foreground">
             <span className="font-mono tabular-nums">
               Showing {rangeStart}&ndash;{rangeEnd} of {total}
             </span>
-            <div className="flex items-center gap-1.5">
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={!canPrev || isLoading}
-                onClick={() => onOffsetChange(Math.max(0, offset - limit))}
-                className="gap-1"
-              >
-                <ChevronLeft aria-hidden="true" className="size-3.5" />
-                Previous
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={!canNext || isLoading}
-                onClick={() => onOffsetChange(offset + limit)}
-                className="gap-1"
-              >
-                Next
-                <ChevronRight aria-hidden="true" className="size-3.5" />
-              </Button>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-1.5">
+                <Label
+                  htmlFor={pageSizeSelectId}
+                  className="text-xs font-normal text-muted-foreground"
+                >
+                  Per page
+                </Label>
+                <Select
+                  value={String(limit)}
+                  disabled={isLoading}
+                  onValueChange={(value) => {
+                    const parsed = Number.parseInt(value, 10);
+                    if (
+                      (HISTORY_PAGE_SIZE_OPTIONS as readonly number[]).includes(
+                        parsed,
+                      )
+                    ) {
+                      onLimitChange(parsed as HistoryPageSize);
+                    }
+                  }}
+                >
+                  <SelectTrigger
+                    id={pageSizeSelectId}
+                    size="sm"
+                    className="h-7 w-[72px] bg-background font-mono text-xs tabular-nums"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent position="popper" align="end">
+                    {HISTORY_PAGE_SIZE_OPTIONS.map((option) => (
+                      <SelectItem
+                        key={option}
+                        value={String(option)}
+                        className="font-mono text-xs tabular-nums"
+                      >
+                        {option}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {totalPages > 1 ? (
+                <nav
+                  aria-label="History pagination"
+                  className="flex items-center gap-1.5"
+                >
+                  <span className="hidden pr-1 font-mono tabular-nums sm:inline">
+                    Page {currentPage} / {totalPages}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={!canPrev || isLoading}
+                    onClick={() => onOffsetChange(Math.max(0, offset - limit))}
+                    className="gap-1"
+                  >
+                    <ChevronLeft aria-hidden="true" className="size-3.5" />
+                    Previous
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={!canNext || isLoading}
+                    onClick={() => onOffsetChange(offset + limit)}
+                    className="gap-1"
+                  >
+                    Next
+                    <ChevronRight aria-hidden="true" className="size-3.5" />
+                  </Button>
+                </nav>
+              ) : null}
             </div>
           </div>
         ) : null}

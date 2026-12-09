@@ -167,11 +167,43 @@ export interface HistoryBatchSummary {
   created_at: string;
 }
 
+export interface HistorySingleEntry {
+  kind: "single";
+  job: JobResponse;
+  created_at: string;
+}
+
+export interface HistoryBatchEntry {
+  kind: "batch";
+  batch: HistoryBatchSummary;
+  matched_count: number;
+  jobs: JobResponse[];
+  has_more_jobs: boolean;
+  created_at: string;
+}
+
+export type HistoryEntry = HistorySingleEntry | HistoryBatchEntry;
+
 export interface HistoryResponse {
+  entries: HistoryEntry[];
   items: JobResponse[];
   total: number;
+  total_jobs: number;
   batches?: Record<string, HistoryBatchSummary>;
 }
+
+export interface HistoryBatchJobsResponse {
+  batch: HistoryBatchSummary;
+  items: JobResponse[];
+  total: number;
+  offset: number;
+  limit: number;
+  has_more: boolean;
+}
+
+export const HISTORY_PAGE_SIZE_OPTIONS = [10, 15, 25, 50, 100] as const;
+
+export type HistoryPageSize = (typeof HISTORY_PAGE_SIZE_OPTIONS)[number];
 
 export const MP3_QUALITIES: Mp3Quality[] = [
   "96kbps",

@@ -434,19 +434,31 @@ async def test_batch_download_zip_and_history_filters(
         payloads = {zf.read(n) for n in names}
         assert payloads == {b"AUDIO-vid00000001", b"AUDIO-vid00000002"}
 
-    # History filters
+    # History filters (group-level pagination: the 2-track batch counts as 1 group / 2 jobs)
     h_all = await client.get("/api/v1/history", params={"media_type": "mp3", "q": "Same Title"})
     assert h_all.status_code == 200
-    assert h_all.json()["total"] == 2
+    h_all_body = h_all.json()
+    assert h_all_body["total"] == 1
+    assert h_all_body["total_jobs"] == 2
+    assert len(h_all_body["entries"]) == 1
+    assert h_all_body["entries"][0]["kind"] == "batch"
+    assert h_all_body["entries"][0]["matched_count"] == 2
+    assert len(h_all_body["entries"][0]["jobs"]) == 2
+    assert h_all_body["entries"][0]["has_more_jobs"] is False
 
     h_mp4 = await client.get("/api/v1/history", params={"media_type": "mp4"})
     assert h_mp4.status_code == 200
     assert h_mp4.json()["total"] == 0
+    assert h_mp4.json()["total_jobs"] == 0
 
-    h_paged = await client.get("/api/v1/history", params={"limit": 1, "offset": 1})
-    assert h_paged.status_code == 200
-    assert h_paged.json()["total"] == 2
-    assert len(h_paged.json()["items"]) == 1
+    h_batch_paged = await client.get(
+        f"/api/v1/history/batches/{batch_id}/jobs",
+        params={"limit": 1, "offset": 1},
+    )
+    assert h_batch_paged.status_code == 200
+    assert h_batch_paged.json()["total"] == 2
+    assert len(h_batch_paged.json()["items"]) == 1
+    assert h_batch_paged.json()["has_more"] is False
 
 
 @pytest.mark.asyncio
@@ -1965,6 +1977,184 @@ async def test_history_date_filters_and_batch_summaries(
         },
     )
     assert res_bad.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_history_group_level_pagination_and_batch_tracks(
+    client: httpx.AsyncClient,
+    db_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Large playlists occupy a single top-level entry instead of spanning multiple pages."""
+    base = utcnow() - timedelta(hours=2)
+
+    async with db_session_factory() as session:
+        # 2 older standalone downloads
+        older_singles = [
+            Job(
+                id=f"singleold00{i}",
+                video_id=f"oldVid0000{i}",
+                source_url=f"https://www.youtube.com/watch?v=oldVid0000{i}",
+                title=f"Older Single {i}",
+                channel="Old Channel",
+                media_type="mp4",
+                requested_quality="1080p",
+                matched_quality="1080p",
+                status="completed",
+                stage="completed",
+                progress=100.0,
+                created_at=base + timedelta(minutes=i),
+                updated_at=base + timedelta(minutes=i),
+            )
+            for i in range(1, 3)
+        ]
+
+        # 1 large 22-track playlist created after the older singles (with 2 failed tracks)
+        playlist_start = base + timedelta(minutes=20)
+        large_batch = Batch(
+            id="batchlarge001",
+            playlist_id="PLlarge000001",
+            source_url="https://www.youtube.com/playlist?list=PLlarge000001",
+            title="Big Anime OST Collection",
+            channel="OST Curator",
+            media_type="mp3",
+            requested_quality="320kbps",
+            status="partial_failed",
+            total_items=22,
+            completed_items=20,
+            failed_items=2,
+            created_at=playlist_start,
+            updated_at=playlist_start,
+        )
+        batch_jobs = [
+            Job(
+                id=f"batchtrk{i:04d}",
+                batch_id=large_batch.id,
+                video_id=f"plVid{i:06d}",
+                source_url=f"https://www.youtube.com/watch?v=plVid{i:06d}",
+                title=f"Track {i:02d} - Melody" if i != 18 else "Special Rare Track 18",
+                channel="OST Artist",
+                media_type="mp3",
+                requested_quality="320kbps",
+                matched_quality="320kbps",
+                status="failed" if i in (5, 19) else "completed",
+                stage="failed" if i in (5, 19) else "completed",
+                progress=0.0 if i in (5, 19) else 100.0,
+                error_message="Network timeout" if i in (5, 19) else None,
+                created_at=playlist_start + timedelta(seconds=i),
+                updated_at=playlist_start + timedelta(seconds=i),
+            )
+            for i in range(1, 23)
+        ]
+
+        # 1 newest standalone download created after the playlist
+        newest_single = Job(
+            id="singlenew001",
+            video_id="newVid00001",
+            source_url="https://www.youtube.com/watch?v=newVid00001",
+            title="Newest Single Video",
+            channel="New Channel",
+            media_type="mp4",
+            requested_quality="720p",
+            matched_quality="720p",
+            status="completed",
+            stage="completed",
+            progress=100.0,
+            created_at=base + timedelta(minutes=60),
+            updated_at=base + timedelta(minutes=60),
+        )
+
+        session.add(large_batch)
+        session.add_all(older_singles)
+        session.add_all(batch_jobs)
+        session.add(newest_single)
+        await session.commit()
+
+    # Page 1 with limit=2 shows newest single + the entire 22-track playlist as 1 entry
+    p1 = await client.get(
+        "/api/v1/history",
+        params={"limit": 2, "offset": 0, "batch_preview_limit": 10},
+    )
+    assert p1.status_code == 200
+    body1 = p1.json()
+    assert body1["total"] == 4  # 3 singles + 1 playlist group
+    assert body1["total_jobs"] == 25  # 3 + 22
+    assert len(body1["entries"]) == 2
+    assert body1["entries"][0]["kind"] == "single"
+    assert body1["entries"][0]["job"]["id"] == "singlenew001"
+
+    batch_entry = body1["entries"][1]
+    assert batch_entry["kind"] == "batch"
+    assert batch_entry["batch"]["id"] == "batchlarge001"
+    assert batch_entry["matched_count"] == 22
+    assert batch_entry["has_more_jobs"] is True
+    assert len(batch_entry["jobs"]) == 10
+    # Tracks inside a playlist preserve ascending playlist order
+    assert [j["id"] for j in batch_entry["jobs"]] == [f"batchtrk{i:04d}" for i in range(1, 11)]
+
+    # Page 2 with limit=2 immediately shows the 2 older singles — batch is NOT repeated!
+    p2 = await client.get("/api/v1/history", params={"limit": 2, "offset": 2})
+    assert p2.status_code == 200
+    body2 = p2.json()
+    assert body2["total"] == 4
+    assert body2["total_jobs"] == 25
+    assert [e["kind"] for e in body2["entries"]] == ["single", "single"]
+    assert [e["job"]["id"] for e in body2["entries"]] == ["singleold002", "singleold001"]
+
+    # Inner batch track pagination loads remaining tracks seamlessly in exact order
+    more1 = await client.get(
+        "/api/v1/history/batches/batchlarge001/jobs",
+        params={"offset": 10, "limit": 10},
+    )
+    assert more1.status_code == 200
+    more1_body = more1.json()
+    assert more1_body["total"] == 22
+    assert more1_body["has_more"] is True
+    assert [j["id"] for j in more1_body["items"]] == [f"batchtrk{i:04d}" for i in range(11, 21)]
+
+    more2 = await client.get(
+        "/api/v1/history/batches/batchlarge001/jobs",
+        params={"offset": 20, "limit": 10},
+    )
+    assert more2.status_code == 200
+    more2_body = more2.json()
+    assert more2_body["total"] == 22
+    assert more2_body["has_more"] is False
+    assert [j["id"] for j in more2_body["items"]] == ["batchtrk0021", "batchtrk0022"]
+
+    # Searching for a track deep in the playlist (track 18) surfaces it directly in the group
+    res_search = await client.get("/api/v1/history", params={"q": "Special Rare Track 18"})
+    assert res_search.status_code == 200
+    search_body = res_search.json()
+    assert search_body["total"] == 1
+    assert search_body["total_jobs"] == 1
+    assert search_body["entries"][0]["kind"] == "batch"
+    assert search_body["entries"][0]["matched_count"] == 1
+    assert search_body["entries"][0]["has_more_jobs"] is False
+    assert [j["id"] for j in search_body["entries"][0]["jobs"]] == ["batchtrk0018"]
+
+    # Filtering by status=failed narrows the batch to only its 2 failed tracks
+    res_failed = await client.get("/api/v1/history", params={"status": "failed"})
+    assert res_failed.status_code == 200
+    failed_body = res_failed.json()
+    assert failed_body["total"] == 1
+    assert failed_body["total_jobs"] == 2
+    assert failed_body["entries"][0]["matched_count"] == 2
+    assert [j["id"] for j in failed_body["entries"][0]["jobs"]] == [
+        "batchtrk0005",
+        "batchtrk0019",
+    ]
+
+    # Batch jobs endpoint respects the same filters and 404s for unknown batch IDs
+    batch_failed = await client.get(
+        "/api/v1/history/batches/batchlarge001/jobs",
+        params={"status": "failed", "offset": 0, "limit": 5},
+    )
+    assert batch_failed.status_code == 200
+    assert batch_failed.json()["total"] == 2
+    assert [j["id"] for j in batch_failed.json()["items"]] == ["batchtrk0005", "batchtrk0019"]
+
+    missing_batch = await client.get("/api/v1/history/batches/doesnotexist/jobs")
+    assert missing_batch.status_code == 404
 
 
 @pytest.mark.asyncio
