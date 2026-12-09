@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -15,6 +15,7 @@ from app.database import get_db
 from app.models import Job, utcnow
 from app.schemas import DownloadRequest, JobResponse
 from app.services.events import event_broker
+from app.services.file_stream import TrackedFileResponse
 from app.services.media_cache import ensure_utc, get_or_fetch_video_info
 from app.services.worker import (
     ACTIVE_JOB_STATUSES,
@@ -246,7 +247,7 @@ async def retry_job(
 async def download_job_file(
     job_id: str,
     db: DbSession,
-) -> FileResponse:
+) -> TrackedFileResponse:
     job = await db.get(Job, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found.")
@@ -273,7 +274,7 @@ async def download_job_file(
         job.matched_quality or job.requested_quality,
         job.media_type,
     )
-    return FileResponse(
+    return TrackedFileResponse(
         path=job.file_path,
         media_type=media_type,
         headers={"Content-Disposition": build_content_disposition(filename)},

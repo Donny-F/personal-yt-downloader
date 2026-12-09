@@ -1049,3 +1049,540 @@ async def test_batch_zip_survives_cache_eviction_under_small_limit(
     with zipfile.ZipFile(io.BytesIO(zip_resp.content)) as zf:
         assert zf.namelist() == ["Zip Protected Track [320kbps].mp3"]
         assert zf.read("Zip Protected Track [320kbps].mp3") == payload
+
+
+async def _start_pausable_asgi_get(
+    path: str,
+) -> tuple[asyncio.Task[None], asyncio.Event, dict[str, Any], bytearray]:
+    """Start a real FastAPI ASGI GET and pause right after the first 64 KB body chunk."""
+    from app.main import app
+
+    first_chunk_sent = asyncio.Event()
+    allow_continue = asyncio.Event()
+    meta: dict[str, Any] = {}
+    body = bytearray()
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("ascii"),
+        "query_string": b"",
+        "headers": [],
+        "client": ("127.0.0.1", 12345),
+        "server": ("testserver", 80),
+    }
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: dict[str, Any]) -> None:
+        if message["type"] == "http.response.start":
+            meta["status"] = message["status"]
+        elif message["type"] == "http.response.body":
+            chunk = message.get("body", b"")
+            if chunk:
+                body.extend(chunk)
+            if not first_chunk_sent.is_set() and message.get("more_body", False):
+                first_chunk_sent.set()
+                await allow_continue.wait()
+
+    task = asyncio.create_task(app(scope, receive, send))
+    await asyncio.wait_for(first_chunk_sent.wait(), timeout=5.0)
+    return task, allow_continue, meta, body
+
+
+@pytest.mark.asyncio
+async def test_cleanup_and_eviction_do_not_interrupt_in_progress_youtube_download(
+    client: httpx.AsyncClient,
+    tmp_path: Path,
+    db_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cleanup interval + TTL + size/file limits never touch an actively converting YouTube job."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "max_cache_size_mb", 1)
+    monkeypatch.setattr(settings, "max_cache_files", 1)
+
+    # Seed an already-expired completed job to prove cleanup actually runs while job2 is converting
+    old_file = tmp_path / "storage" / "media" / "old_expired.mp3"
+    old_file.parent.mkdir(parents=True, exist_ok=True)
+    old_file.write_bytes(b"o" * (700 * 1024))
+    past = utcnow() - timedelta(hours=2)
+
+    async with db_session_factory() as session:
+        session.add(
+            Job(
+                id="joboldclean01",
+                video_id="oldClean001",
+                source_url="https://www.youtube.com/watch?v=oldClean001",
+                title="Old Expired",
+                media_type="mp3",
+                requested_quality="320kbps",
+                matched_quality="320kbps",
+                status="completed",
+                stage="completed",
+                progress=100.0,
+                file_path=str(old_file),
+                file_size=old_file.stat().st_size,
+                completed_at=past,
+                expires_at=past,
+            )
+        )
+        await session.commit()
+
+    monkeypatch.setattr(
+        youtube,
+        "fetch_video_info",
+        lambda _url: _sample_video_info("activeYt001", "Active YouTube Download"),
+    )
+
+    started = threading.Event()
+    allow_finish = threading.Event()
+    expected_bytes = b"ACTIVE-YT-PAYLOAD-" * 1000
+
+    def fake_download_and_convert(**kwargs: Any) -> Path:
+        work_dir: Path = kwargs["work_dir"]
+        work_dir.mkdir(parents=True, exist_ok=True)
+        temp_part = work_dir / "source.webm.part"
+        temp_part.write_bytes(b"partial-download")
+        kwargs["progress_cb"]("downloading", 40.0, 200_000.0, 5)
+        started.set()
+        assert allow_finish.wait(timeout=5.0)
+        # Temp artifact must still be intact after cleanup ran mid-download
+        assert temp_part.is_file()
+        out: Path = kwargs["output_path"]
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(expected_bytes)
+        return out
+
+    monkeypatch.setattr(youtube, "download_and_convert", fake_download_and_convert)
+
+    resp = await client.post(
+        "/api/v1/downloads",
+        json={
+            "link": "https://www.youtube.com/watch?v=activeYt001",
+            "option": {"type": "mp3", "quality": "320kbps"},
+        },
+    )
+    assert resp.status_code == 200
+    job_id = resp.json()["id"]
+
+    for _ in range(100):
+        if started.is_set():
+            break
+        await asyncio.sleep(0.02)
+    assert started.is_set()
+
+    # Run full cleanup + cache eviction while YouTube download is mid-flight
+    summary = await worker_manager.run_cleanup_once()
+    assert summary["deleted_files"] == 1
+    assert not old_file.exists()
+
+    allow_finish.set()
+    done = await _wait_for_job_terminal(client, job_id)
+    assert done["status"] == "completed"
+    assert done["file_available"] is True
+
+    file_resp = await client.get(done["download_url"])
+    assert file_resp.status_code == 200
+    assert file_resp.content == expected_bytes
+
+
+@pytest.mark.asyncio
+async def test_mid_download_stream_survives_ttl_cleanup_and_cleans_up_after(
+    client: httpx.AsyncClient,
+    tmp_path: Path,
+    db_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """TTL expiry + cleanup interval mid-stream lets the active download finish, then deletes cleanly."""
+    media_file = tmp_path / "storage" / "media" / "mid_ttl.mp3"
+    media_file.parent.mkdir(parents=True, exist_ok=True)
+    payload = b"T" * (700 * 1024)
+    media_file.write_bytes(payload)
+
+    now = utcnow()
+    async with db_session_factory() as session:
+        session.add(
+            Job(
+                id="jobmidttl0001",
+                video_id="midTtl00001",
+                source_url="https://www.youtube.com/watch?v=midTtl00001",
+                title="Mid-Stream TTL Track",
+                media_type="mp3",
+                requested_quality="320kbps",
+                matched_quality="320kbps",
+                status="completed",
+                stage="completed",
+                progress=100.0,
+                file_path=str(media_file),
+                file_name="Mid-Stream TTL Track [320kbps].mp3",
+                file_size=len(payload),
+                completed_at=now,
+                expires_at=now + timedelta(minutes=10),
+            )
+        )
+        await session.commit()
+
+    # Start streaming and pause after the first 64 KB chunk
+    stream_task, allow_continue, meta, received = await _start_pausable_asgi_get(
+        "/api/v1/jobs/jobmidttl0001/file"
+    )
+    assert meta["status"] == 200
+    assert 0 < len(received) < len(payload)
+    assert worker_manager.is_file_active(str(media_file))
+
+    try:
+        # Expire TTL and run cleanup interval while browser is mid-download
+        async with db_session_factory() as session:
+            job = await session.get(Job, "jobmidttl0001")
+            assert job is not None
+            job.expires_at = utcnow() - timedelta(seconds=10)
+            await session.commit()
+
+        mid_summary = await worker_manager.run_cleanup_once()
+        assert mid_summary["deleted_files"] == 0
+        assert media_file.is_file()
+
+        # New download attempts are rejected as expired while the active stream continues
+        status_resp = await client.get("/api/v1/jobs/jobmidttl0001")
+        assert status_resp.status_code == 200
+        assert status_resp.json()["file_available"] is False
+        assert status_resp.json()["expired_reason"] == "ttl"
+        new_dl = await client.get("/api/v1/jobs/jobmidttl0001/file")
+        assert new_dl.status_code == 410
+    finally:
+        allow_continue.set()
+        await stream_task
+
+    assert bytes(received) == payload
+    assert not worker_manager.is_file_active(str(media_file))
+
+    # Next cleanup interval deletes the file cleanly with zero orphan left on disk
+    after_summary = await worker_manager.run_cleanup_once()
+    assert after_summary["deleted_files"] == 1
+    assert not media_file.exists()
+
+
+@pytest.mark.asyncio
+async def test_mid_download_stream_survives_size_limit_eviction_and_cleans_up_after(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cache size eviction mid-stream protects the active download, then evicts on next cleanup."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "max_cache_size_mb", 1)
+    monkeypatch.setattr(settings, "max_cache_files", 0)
+
+    payload_1 = b"A" * (700 * 1024)
+    payload_2 = b"B" * (700 * 1024)
+
+    def fake_fetch_video(url: str) -> VideoInfoResponse:
+        vid = "midSize0001" if "midSize0001" in url else "midSize0002"
+        return _sample_video_info(vid, f"Track {vid}")
+
+    def fake_download_and_convert(**kwargs: Any) -> Path:
+        out: Path = kwargs["output_path"]
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(payload_1 if kwargs["video_id"] == "midSize0001" else payload_2)
+        return out
+
+    monkeypatch.setattr(youtube, "fetch_video_info", fake_fetch_video)
+    monkeypatch.setattr(youtube, "download_and_convert", fake_download_and_convert)
+
+    r1 = await client.post(
+        "/api/v1/downloads",
+        json={
+            "link": "https://www.youtube.com/watch?v=midSize0001",
+            "option": {"type": "mp3", "quality": "320kbps"},
+        },
+    )
+    job1_id = r1.json()["id"]
+    done1 = await _wait_for_job_terminal(client, job1_id)
+    assert done1["file_available"] is True
+
+    # Start streaming job1 and pause mid-transfer
+    stream_task, allow_continue, meta, received = await _start_pausable_asgi_get(
+        f"/api/v1/jobs/{job1_id}/file"
+    )
+    assert meta["status"] == 200
+    assert 0 < len(received) < len(payload_1)
+
+    try:
+        # Complete job2 (700 KB) -> total 1.4 MB > 1 MB cap while job1 is streaming
+        r2 = await client.post(
+            "/api/v1/downloads",
+            json={
+                "link": "https://www.youtube.com/watch?v=midSize0002",
+                "option": {"type": "mp3", "quality": "320kbps"},
+            },
+        )
+        job2_id = r2.json()["id"]
+        done2 = await _wait_for_job_terminal(client, job2_id)
+        assert done2["file_available"] is True
+
+        # job1 remained protected while streaming
+        j1_mid = await client.get(f"/api/v1/jobs/{job1_id}")
+        assert j1_mid.json()["file_available"] is True
+    finally:
+        allow_continue.set()
+        await stream_task
+
+    assert bytes(received) == payload_1
+
+    # Once streaming finishes, next cleanup enforces the 1 MB cap and evicts job1 cleanly
+    after = await worker_manager.run_cleanup_once()
+    assert after["evicted_files"] == 1
+    j1_after = await client.get(f"/api/v1/jobs/{job1_id}")
+    assert j1_after.json()["file_available"] is False
+    assert j1_after.json()["expired_reason"] == "size_limit"
+    j2_after = await client.get(f"/api/v1/jobs/{job2_id}")
+    assert j2_after.json()["file_available"] is True
+
+
+@pytest.mark.asyncio
+async def test_mid_download_stream_survives_file_limit_eviction_and_cleans_up_after(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cache file-count eviction mid-stream protects the active download, then evicts after."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "max_cache_size_mb", 0)
+    monkeypatch.setattr(settings, "max_cache_files", 1)
+
+    payload_1 = b"F" * (200 * 1024)
+    payload_2 = b"G" * (200 * 1024)
+
+    def fake_fetch_video(url: str) -> VideoInfoResponse:
+        vid = "midFile0001" if "midFile0001" in url else "midFile0002"
+        return _sample_video_info(vid, f"Track {vid}")
+
+    def fake_download_and_convert(**kwargs: Any) -> Path:
+        out: Path = kwargs["output_path"]
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(payload_1 if kwargs["video_id"] == "midFile0001" else payload_2)
+        return out
+
+    monkeypatch.setattr(youtube, "fetch_video_info", fake_fetch_video)
+    monkeypatch.setattr(youtube, "download_and_convert", fake_download_and_convert)
+
+    r1 = await client.post(
+        "/api/v1/downloads",
+        json={
+            "link": "https://www.youtube.com/watch?v=midFile0001",
+            "option": {"type": "mp3", "quality": "320kbps"},
+        },
+    )
+    job1_id = r1.json()["id"]
+    assert (await _wait_for_job_terminal(client, job1_id))["file_available"] is True
+
+    stream_task, allow_continue, meta, received = await _start_pausable_asgi_get(
+        f"/api/v1/jobs/{job1_id}/file"
+    )
+    assert meta["status"] == 200
+    assert 0 < len(received) < len(payload_1)
+
+    try:
+        # Complete job2 -> 2 files > max_cache_files=1 while job1 is streaming
+        r2 = await client.post(
+            "/api/v1/downloads",
+            json={
+                "link": "https://www.youtube.com/watch?v=midFile0002",
+                "option": {"type": "mp3", "quality": "320kbps"},
+            },
+        )
+        job2_id = r2.json()["id"]
+        assert (await _wait_for_job_terminal(client, job2_id))["file_available"] is True
+    finally:
+        allow_continue.set()
+        await stream_task
+
+    assert bytes(received) == payload_1
+
+    after = await worker_manager.run_cleanup_once()
+    assert after["evicted_files"] == 1
+    j1_after = await client.get(f"/api/v1/jobs/{job1_id}")
+    assert j1_after.json()["file_available"] is False
+    assert j1_after.json()["expired_reason"] == "file_limit"
+    j2_after = await client.get(f"/api/v1/jobs/{job2_id}")
+    assert j2_after.json()["file_available"] is True
+
+
+@pytest.mark.asyncio
+async def test_mid_download_batch_zip_survives_ttl_cleanup_and_cleans_up_after(
+    client: httpx.AsyncClient,
+    tmp_path: Path,
+    db_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Batch ZIP mid-stream survives TTL cleanup and gets deleted cleanly on the next run."""
+    _ = client
+    media_file = tmp_path / "storage" / "media" / "zip_mid_track.mp3"
+    media_file.parent.mkdir(parents=True, exist_ok=True)
+    payload = b"Z" * (200 * 1024)
+    media_file.write_bytes(payload)
+
+    now = utcnow()
+    async with db_session_factory() as session:
+        batch = Batch(
+            id="batchmidzip01",
+            playlist_id="PLmidzip",
+            source_url="https://www.youtube.com/playlist?list=PLmidzip",
+            title="Mid Zip Batch",
+            media_type="mp3",
+            requested_quality="320kbps",
+            status="completed",
+            total_items=1,
+            completed_items=1,
+            updated_at=now,
+        )
+        job = Job(
+            id="jobmidzip0001",
+            batch_id=batch.id,
+            video_id="midZip00001",
+            source_url="https://www.youtube.com/watch?v=midZip00001",
+            title="Zip Track",
+            media_type="mp3",
+            requested_quality="320kbps",
+            matched_quality="320kbps",
+            status="completed",
+            stage="completed",
+            progress=100.0,
+            file_path=str(media_file),
+            file_name="Zip Track [320kbps].mp3",
+            file_size=len(payload),
+            completed_at=now,
+            expires_at=now + timedelta(minutes=10),
+        )
+        session.add_all([batch, job])
+        await session.commit()
+
+    # Build ZIP and start streaming, pausing right after the first 64 KB chunk
+    stream_task, allow_continue, meta, received = await _start_pausable_asgi_get(
+        "/api/v1/batches/batchmidzip01/zip"
+    )
+    assert meta["status"] == 200
+    assert 0 < len(received) < len(payload)
+
+    zip_file = tmp_path / "storage" / "zips" / "batchmidzip01.zip"
+    assert zip_file.is_file()
+
+    try:
+        past = utcnow() - timedelta(hours=2)
+        async with db_session_factory() as session:
+            b = await session.get(Batch, "batchmidzip01")
+            j = await session.get(Job, "jobmidzip0001")
+            assert b is not None and j is not None
+            b.updated_at = past
+            j.expires_at = past
+            await session.commit()
+
+        mid = await worker_manager.run_cleanup_once()
+        assert mid["deleted_zips"] == 0
+        assert zip_file.is_file()
+    finally:
+        allow_continue.set()
+        await stream_task
+
+    with zipfile.ZipFile(io.BytesIO(bytes(received))) as zf:
+        assert zf.namelist() == ["Zip Track [320kbps].mp3"]
+        assert zf.read("Zip Track [320kbps].mp3") == payload
+
+    after = await worker_manager.run_cleanup_once()
+    assert after["deleted_zips"] == 1
+    assert not zip_file.exists()
+
+
+@pytest.mark.asyncio
+async def test_windows_locked_file_cleanup_retries_without_orphaning(
+    client: httpx.AsyncClient,
+    tmp_path: Path,
+    db_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If OS file locking (e.g. Windows WinError 32) blocks unlink, cleanup retries next cycle."""
+    _ = client
+    locked_media = tmp_path / "storage" / "media" / "win_locked.mp3"
+    locked_zip = tmp_path / "storage" / "zips" / "win_locked.zip"
+    locked_media.parent.mkdir(parents=True, exist_ok=True)
+    locked_zip.parent.mkdir(parents=True, exist_ok=True)
+    locked_media.write_bytes(b"locked-media")
+    locked_zip.write_bytes(b"locked-zip")
+
+    past = utcnow() - timedelta(hours=2)
+    async with db_session_factory() as session:
+        session.add_all(
+            [
+                Batch(
+                    id="batchwinlock1",
+                    playlist_id="PLwinlock",
+                    source_url="https://www.youtube.com/playlist?list=PLwinlock",
+                    title="Win Locked Batch",
+                    media_type="mp3",
+                    requested_quality="320kbps",
+                    status="completed",
+                    total_items=1,
+                    completed_items=1,
+                    zip_path=str(locked_zip),
+                    updated_at=past,
+                ),
+                Job(
+                    id="jobwinlock001",
+                    video_id="winLock0001",
+                    source_url="https://www.youtube.com/watch?v=winLock0001",
+                    title="Win Locked Track",
+                    media_type="mp3",
+                    requested_quality="320kbps",
+                    matched_quality="320kbps",
+                    status="completed",
+                    stage="completed",
+                    progress=100.0,
+                    file_path=str(locked_media),
+                    completed_at=past,
+                    expires_at=past,
+                ),
+            ]
+        )
+        await session.commit()
+
+    real_unlink = Path.unlink
+
+    def fake_locked_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self in (locked_media, locked_zip):
+            raise PermissionError(32, "The process cannot access the file", str(self))
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", fake_locked_unlink)
+
+    first = await worker_manager.run_cleanup_once()
+    assert first["deleted_files"] == 0
+    assert first["deleted_zips"] == 0
+    assert locked_media.is_file()
+    assert locked_zip.is_file()
+
+    # DB retains file_path / zip_path so files are not orphaned, while marking expired_reason
+    async with db_session_factory() as session:
+        j = await session.get(Job, "jobwinlock001")
+        b = await session.get(Batch, "batchwinlock1")
+        assert j is not None and j.file_path == str(locked_media)
+        assert j.expired_reason == "ttl"
+        assert b is not None and b.zip_path == str(locked_zip)
+
+    # Once unlocked, next cleanup deletes both files and clears DB paths
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    second = await worker_manager.run_cleanup_once()
+    assert second["deleted_files"] == 1
+    assert second["deleted_zips"] == 1
+    assert not locked_media.exists()
+    assert not locked_zip.exists()
+
+    async with db_session_factory() as session:
+        j = await session.get(Job, "jobwinlock001")
+        b = await session.get(Batch, "batchwinlock1")
+        assert j is not None and j.file_path is None
+        assert b is not None and b.zip_path is None

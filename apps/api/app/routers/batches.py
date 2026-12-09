@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -23,6 +23,7 @@ from app.schemas import (
     VideoInfoResponse,
 )
 from app.services.events import event_broker
+from app.services.file_stream import TrackedFileResponse
 from app.services.media_cache import ensure_utc, get_or_fetch_playlist_info
 from app.services.worker import (
     TERMINAL_JOB_STATUSES,
@@ -318,7 +319,7 @@ async def stream_batch_events(
 async def download_batch_zip(
     batch_id: str,
     db: DbSession,
-) -> FileResponse:
+) -> TrackedFileResponse:
     try:
         zip_path, zip_filename = await worker_manager.ensure_batch_zip(db, batch_id)
     except LookupError as exc:
@@ -326,7 +327,7 @@ async def download_batch_zip(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    return FileResponse(
+    return TrackedFileResponse(
         path=str(zip_path),
         media_type="application/zip",
         headers={"Content-Disposition": build_content_disposition(zip_filename)},
