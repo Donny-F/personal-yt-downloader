@@ -476,6 +476,7 @@ class WorkerManager:
                     job.speed_bps = None
                     job.eta_seconds = None
                     job.error_message = None
+                    job.expired_reason = None
                     job.completed_at = now
                     job.expires_at = now + timedelta(hours=settings.file_ttl_hours)
                     job.updated_at = now
@@ -685,6 +686,7 @@ class WorkerManager:
             job.speed_bps = None
             job.eta_seconds = None
             job.error_message = None
+            job.expired_reason = None
             job.completed_at = now
             job.expires_at = now + timedelta(hours=settings.file_ttl_hours)
             job.updated_at = now
@@ -760,6 +762,13 @@ class WorkerManager:
             path = Path(job.file_path)
             if not path.is_file():
                 job.file_path = None
+                if job.expired_reason is None:
+                    expires_at = ensure_utc(job.expires_at)
+                    job.expired_reason = (
+                        "ttl"
+                        if expires_at is not None and expires_at <= now
+                        else "missing_file"
+                    )
                 job.updated_at = now
                 dirty = True
                 continue
@@ -851,6 +860,7 @@ class WorkerManager:
                     break
                 if mentry["norm"] in protected:
                     continue
+                evict_reason = "size_limit" if over_bytes else "file_limit"
                 try:
                     mentry["path"].unlink(missing_ok=True)
                 except OSError as exc:
@@ -858,6 +868,7 @@ class WorkerManager:
                     continue
                 for job in mentry["jobs"]:
                     job.file_path = None
+                    job.expired_reason = evict_reason
                     job.updated_at = now
                     if job.batch_id:
                         affected_batches.add(job.batch_id)
@@ -922,6 +933,7 @@ class WorkerManager:
                     if job.file_path:
                         candidate_paths.add(job.file_path)
                     job.file_path = None
+                    job.expired_reason = "ttl"
                     job.updated_at = now
 
             await session.flush()

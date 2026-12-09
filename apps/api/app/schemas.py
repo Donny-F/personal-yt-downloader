@@ -21,6 +21,7 @@ Mp3Quality = Literal["96kbps", "128kbps", "256kbps", "320kbps"]
 InfoMode = Literal["auto", "video", "playlist"]
 JobStatus = Literal["queued", "downloading", "converting", "completed", "failed", "cancelled"]
 BatchStatus = Literal["queued", "processing", "completed", "partial_failed", "failed", "cancelled"]
+ExpiredReason = Literal["ttl", "size_limit", "file_limit", "missing_file"]
 
 SUPPORTED_MP3_BITRATES: tuple[int, ...] = (96, 128, 256, 320)
 SUPPORTED_MP3_QUALITIES: list[Mp3Quality] = ["96kbps", "128kbps", "256kbps", "320kbps"]
@@ -140,6 +141,7 @@ class JobResponse(BaseModel):
     file_available: bool = False
     cache_hit: bool = False
     error_message: str | None = None
+    expired_reason: ExpiredReason | None = None
     expires_at: UtcDatetime | None = None
     created_at: UtcDatetime
     updated_at: UtcDatetime
@@ -156,6 +158,16 @@ class JobResponse(BaseModel):
         not_expired = expires is None or expires > now
         file_available = job.status == "completed" and file_exists and not_expired
         download_url = f"/api/v1/jobs/{job.id}/file" if file_available else None
+
+        expired_reason: ExpiredReason | None = None
+        if job.status == "completed" and not file_available:
+            stored = job.expired_reason
+            if stored in ("ttl", "size_limit", "file_limit", "missing_file"):
+                expired_reason = stored  # type: ignore[assignment]
+            elif not not_expired:
+                expired_reason = "ttl"
+            else:
+                expired_reason = "missing_file"
 
         return cls(
             id=job.id,
@@ -180,6 +192,7 @@ class JobResponse(BaseModel):
             file_available=file_available,
             cache_hit=job.cache_hit,
             error_message=job.error_message,
+            expired_reason=expired_reason,
             expires_at=expires,
             created_at=job.created_at,
             updated_at=job.updated_at,

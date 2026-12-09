@@ -24,6 +24,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     worker_manager.ensure_storage_dirs()
     async with database.engine.begin() as conn:
         await conn.run_sync(database.Base.metadata.create_all)
+        await conn.run_sync(database.ensure_schema_columns)
 
     await worker_manager.start()
     try:

@@ -24,6 +24,7 @@ import { formatBytes, type JobResponse } from "@yt-downloader/shared";
 import { resolveFileUrl } from "@/lib/api";
 import {
   formatExactTimestamp,
+  formatExpiredReason,
   formatQualityDisplay,
   formatRelativeTime,
   formatRemainingTtl,
@@ -470,13 +471,25 @@ export function HistoryPanel({
                     <TableCell>
                       {item.status === "completed" ? (
                         isExpiredCompleted ? (
-                          <Badge
-                            variant="secondary"
-                            className="gap-1 text-muted-foreground"
-                          >
-                            <TimerOff aria-hidden="true" className="size-3" />
-                            Expired
-                          </Badge>
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span tabIndex={0} className="inline-flex">
+                                <Badge
+                                  variant="secondary"
+                                  className="gap-1 text-muted-foreground"
+                                >
+                                  <TimerOff aria-hidden="true" className="size-3" />
+                                  Expired
+                                </Badge>
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent side="top" className="max-w-xs">
+                              {formatExpiredReason(
+                                item.expired_reason,
+                                Boolean(ttl?.expired),
+                              )}
+                            </TooltipContent>
+                          </Tooltip>
                         ) : (
                           <div className="flex flex-wrap items-center gap-1.5">
                             <Badge

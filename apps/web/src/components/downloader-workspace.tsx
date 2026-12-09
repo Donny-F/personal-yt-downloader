@@ -47,6 +47,7 @@ import {
   savePersonalQueue,
   type PersonalQueueState,
 } from "@/lib/personal-queue";
+import { formatExpiredReason } from "@/lib/format";
 import { DownloadQueue } from "@/components/download-queue";
 import { Header, type HealthState } from "@/components/header";
 import { HistoryPanel } from "@/components/history-panel";
@@ -306,6 +307,7 @@ export function DownloaderWorkspace() {
             if (!fresh || fresh.status !== "completed") return existing;
             if (
               existing.file_available === fresh.file_available &&
+              existing.expired_reason === fresh.expired_reason &&
               existing.download_url === fresh.download_url &&
               existing.updated_at === fresh.updated_at
             ) {
@@ -433,6 +435,7 @@ export function DownloaderWorkspace() {
               existing.status === "completed" &&
               fresh.status === "completed" &&
               (existing.file_available !== fresh.file_available ||
+                existing.expired_reason !== fresh.expired_reason ||
                 existing.download_url !== fresh.download_url ||
                 existing.updated_at !== fresh.updated_at)
             ) {
@@ -456,6 +459,7 @@ export function DownloaderWorkspace() {
                 existing.status === "completed" &&
                 fresh.status === "completed" &&
                 (existing.file_available !== fresh.file_available ||
+                  existing.expired_reason !== fresh.expired_reason ||
                   existing.download_url !== fresh.download_url ||
                   existing.updated_at !== fresh.updated_at)
               ) {
@@ -1104,8 +1108,9 @@ export function DownloaderWorkspace() {
               // Ignore parent batch refresh failure during single-track check
             }
           }
+          const reasonText = formatExpiredReason(latest.expired_reason);
           toast.error("File no longer available", {
-            description: `"${latest.title}" expired or was cleared from cache. Re-queue it to download again.`,
+            description: `${reasonText} Re-queue "${latest.title}" to download again.`,
             action: {
               label: "Re-queue",
               onClick: () => void handleRetryJob(latest.id),

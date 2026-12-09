@@ -224,6 +224,7 @@ async def retry_job(
     job.speed_bps = None
     job.eta_seconds = None
     job.error_message = None
+    job.expired_reason = None
     job.file_path = None
     job.file_name = None
     job.file_size = None
@@ -254,11 +255,18 @@ async def download_job_file(
         raise HTTPException(status_code=409, detail="File is not ready for download.")
 
     expires_at = ensure_utc(job.expires_at)
-    if expires_at is not None and expires_at <= utcnow():
-        raise HTTPException(status_code=410, detail="Download file has expired.")
+    is_ttl_expired = expires_at is not None and expires_at <= utcnow()
 
-    if not job.file_path or not Path(job.file_path).is_file():
-        raise HTTPException(status_code=410, detail="Download file is no longer available on disk.")
+    if is_ttl_expired or not job.file_path or not Path(job.file_path).is_file():
+        if job.expired_reason == "size_limit":
+            detail = "Download file was removed to stay under the cache size limit."
+        elif job.expired_reason == "file_limit":
+            detail = "Download file was removed to stay under the max cached files limit."
+        elif job.expired_reason == "ttl" or is_ttl_expired:
+            detail = "Download file has expired."
+        else:
+            detail = "Download file is no longer available on disk."
+        raise HTTPException(status_code=410, detail=detail)
 
     media_type = "audio/mpeg" if job.media_type == "mp3" else "video/mp4"
     filename = job.file_name or build_download_filename(

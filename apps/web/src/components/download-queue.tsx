@@ -34,6 +34,7 @@ import {
 import { isTerminalBatchStatus, isTerminalJobStatus, resolveFileUrl } from "@/lib/api";
 import {
   formatEta,
+  formatExpiredReason,
   formatQualityDisplay,
   formatRemainingTtl,
   formatStageLabel,
@@ -231,9 +232,11 @@ function JobRow({
   const isActive = !isTerminalJobStatus(job.status);
   const speedText = formatSpeed(job.speed_bps);
   const etaText = formatEta(job.eta_seconds);
-  const stageText = isExpiredCompleted
-    ? "File expired or cleared from cache"
-    : formatStageLabel(job.stage, job.status);
+  const expiredReasonText = isExpiredCompleted
+    ? formatExpiredReason(job.expired_reason, Boolean(ttl?.expired))
+    : null;
+  const stageText =
+    expiredReasonText ?? formatStageLabel(job.stage, job.status);
 
   return (
     <div
@@ -327,13 +330,22 @@ function JobRow({
               ) : null}
 
               {isExpiredCompleted ? (
-                <Badge
-                  variant="secondary"
-                  className="gap-1 text-muted-foreground"
-                >
-                  <TimerOff aria-hidden="true" className="size-3" />
-                  Expired
-                </Badge>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span tabIndex={0} className="inline-flex">
+                      <Badge
+                        variant="secondary"
+                        className="gap-1 text-muted-foreground"
+                      >
+                        <TimerOff aria-hidden="true" className="size-3" />
+                        Expired
+                      </Badge>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent side="top" className="max-w-xs">
+                    {expiredReasonText}
+                  </TooltipContent>
+                </Tooltip>
               ) : (
                 <JobStatusBadge status={job.status} />
               )}
