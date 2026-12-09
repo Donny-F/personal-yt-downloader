@@ -48,6 +48,7 @@ import {
   type PersonalQueueState,
 } from "@/lib/personal-queue";
 import { formatExpiredReason } from "@/lib/format";
+import { CleanupTip } from "@/components/cleanup-tip";
 import { DownloadQueue } from "@/components/download-queue";
 import { Header, type HealthState } from "@/components/header";
 import { HistoryPanel } from "@/components/history-panel";
@@ -1322,6 +1323,12 @@ export function DownloaderWorkspace() {
     setHistoryOffset(nextOffset);
   }, []);
 
+  const handleCleanupDue = React.useCallback(() => {
+    void refreshHealth();
+    void syncCompletedQueueItems();
+    triggerHistoryRefresh(false);
+  }, [refreshHealth, syncCompletedQueueItems, triggerHistoryRefresh]);
+
   return (
     <div className="flex min-h-screen flex-col">
       <Header
@@ -1333,7 +1340,7 @@ export function DownloaderWorkspace() {
 
       <main
         id="workspace-main"
-        className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-8 px-4 py-6 sm:px-6 sm:py-8"
+        className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-8 px-4 pt-6 pb-14 sm:px-6 sm:pt-8 sm:pb-14"
       >
         <UrlInspector
           url={url}
@@ -1410,6 +1417,12 @@ export function DownloaderWorkspace() {
           onDeleteJob={(id) => void handleDeleteHistoryJob(id)}
         />
       </main>
+
+      <CleanupTip
+        nextCleanupAt={health?.next_cleanup_at}
+        cleanupIntervalSeconds={health?.cleanup_interval_seconds}
+        onCleanupDue={handleCleanupDue}
+      />
 
       <div
         role="status"

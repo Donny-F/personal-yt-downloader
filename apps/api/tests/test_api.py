@@ -130,6 +130,10 @@ async def test_health_endpoint(client: httpx.AsyncClient) -> None:
     assert body["status"] == "ok"
     assert isinstance(body["ffmpeg"], bool)
     assert isinstance(body["yt_dlp_version"], str) and body["yt_dlp_version"]
+    assert isinstance(body["cleanup_interval_seconds"], int)
+    assert body["cleanup_interval_seconds"] >= 60
+    next_cleanup = _assert_utc_iso_timestamp(body["next_cleanup_at"])
+    assert next_cleanup > datetime.now(UTC) - timedelta(seconds=5)
 
 
 @pytest.mark.asyncio

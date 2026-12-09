@@ -6,6 +6,7 @@ import os
 import threading
 import time
 import zipfile
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -147,7 +148,15 @@ class WorkerManager:
         self._transcode_hints: dict[tuple[str, int], bool] = {}
         self._job_locks: dict[str, asyncio.Lock] = {}
         self._zip_locks: dict[str, asyncio.Lock] = {}
+        self._next_cleanup_at: datetime | None = None
         self._running = False
+
+    def get_cleanup_interval_seconds(self) -> int:
+        return max(60, settings.cleanup_interval_minutes * 60)
+
+    @property
+    def next_cleanup_at(self) -> datetime | None:
+        return self._next_cleanup_at
 
     def _get_cleanup_lock(self) -> asyncio.Lock:
         if self._cleanup_lock is None:
@@ -184,6 +193,9 @@ class WorkerManager:
             task = asyncio.create_task(self._worker_loop(idx), name=f"ytdl-worker-{idx}")
             self._workers.append(task)
 
+        self._next_cleanup_at = utcnow() + timedelta(
+            seconds=self.get_cleanup_interval_seconds()
+        )
         self._cleanup_task = asyncio.create_task(self._cleanup_loop(), name="ytdl-ttl-cleanup")
         logger.info("WorkerManager started with %d workers.", len(self._workers))
 
@@ -208,6 +220,7 @@ class WorkerManager:
         self._workers.clear()
         self._cleanup_task = None
         self._cleanup_lock = None
+        self._next_cleanup_at = None
         self._job_generations.clear()
         self._cancel_events.clear()
         self._transcode_hints.clear()
@@ -701,8 +714,9 @@ class WorkerManager:
                 await self.sync_batch(session, job.batch_id, invalidate_zip=True)
 
     async def _cleanup_loop(self) -> None:
-        interval = max(60, settings.cleanup_interval_minutes * 60)
+        interval = self.get_cleanup_interval_seconds()
         while self._running:
+            self._next_cleanup_at = utcnow() + timedelta(seconds=interval)
             try:
                 await asyncio.sleep(interval)
                 await self.run_cleanup_once()
