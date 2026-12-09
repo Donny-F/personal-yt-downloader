@@ -3,17 +3,19 @@ set -euo pipefail
 
 SETUP_ONLY=0
 NO_BROWSER=0
+USE_TUI=0
 
 print_usage() {
   cat <<'EOF'
 Personal YT Downloader Launcher (macOS / Linux)
 
 Usage:
-  ./start.sh [--setup-only] [--no-browser] [--help]
+  ./start.sh [--setup-only] [--no-browser] [--tui] [--help]
 
 Options:
   --setup-only   Install/verify tools and dependencies, then exit without starting servers.
-  --no-browser   Start servers without opening http://localhost:3000 automatically.
+  --no-browser   Start servers without opening the web app in your browser automatically.
+  --tui          Launch with the Turborepo split-pane TUI (pnpm dev) instead of the pinned info banner.
   -h, --help     Show this help message.
 EOF
 }
@@ -25,6 +27,9 @@ while [ "$#" -gt 0 ]; do
       ;;
     --no-browser)
       NO_BROWSER=1
+      ;;
+    --tui)
+      USE_TUI=1
       ;;
     -h|--help)
       print_usage
@@ -384,24 +389,47 @@ LAN_IP="$(detect_lan_ip)"
 RESOLVED_WEB_PORT="$(get_configured_port WEB_PORT 3000)"
 RESOLVED_API_PORT="$(get_configured_port API_PORT 8000)"
 
-echo ""
-echo "=================================================="
-echo "  Personal YT Downloader is starting..."
-echo "--------------------------------------------------"
-echo "  On this PC:    http://localhost:${RESOLVED_WEB_PORT}"
+if [ "$USE_TUI" -eq 1 ]; then
+  echo ""
+  echo "=================================================="
+  echo "  Personal YT Downloader is starting..."
+  echo "--------------------------------------------------"
+  echo "  On this PC:    http://localhost:${RESOLVED_WEB_PORT}"
+  if [ -n "$LAN_IP" ]; then
+    echo "  On your phone: http://${LAN_IP}:${RESOLVED_WEB_PORT}  (same Wi-Fi)"
+  fi
+  echo "  API Docs:      http://localhost:${RESOLVED_API_PORT}/docs"
+  echo "--------------------------------------------------"
+  echo "  Press Ctrl+C to stop."
+  echo "=================================================="
+  echo ""
+
+  trap cleanup_watcher EXIT
+
+  if [ "$NO_BROWSER" -eq 0 ]; then
+    start_browser_watcher "http://localhost:${RESOLVED_WEB_PORT}" "$RESOLVED_WEB_PORT"
+  fi
+
+  run_pnpm dev
+  exit $?
+fi
+
+LAUNCHER_PATH="$REPO_ROOT/scripts/launcher.mjs"
+if [ ! -f "$LAUNCHER_PATH" ]; then
+  echo "  [ERROR] Launcher script not found at: $LAUNCHER_PATH" >&2
+  exit 1
+fi
+
+LAUNCHER_ARGS=(
+  "$LAUNCHER_PATH"
+  "--web-port" "$RESOLVED_WEB_PORT"
+  "--api-port" "$RESOLVED_API_PORT"
+)
 if [ -n "$LAN_IP" ]; then
-  echo "  On your phone: http://${LAN_IP}:${RESOLVED_WEB_PORT}  (same Wi-Fi)"
+  LAUNCHER_ARGS+=("--detected-lan-ip" "$LAN_IP")
 fi
-echo "  API Docs:      http://localhost:${RESOLVED_API_PORT}/docs"
-echo "--------------------------------------------------"
-echo "  Press Ctrl+C to stop."
-echo "=================================================="
-echo ""
-
-trap cleanup_watcher EXIT
-
-if [ "$NO_BROWSER" -eq 0 ]; then
-  start_browser_watcher "http://localhost:${RESOLVED_WEB_PORT}" "$RESOLVED_WEB_PORT"
+if [ "$NO_BROWSER" -eq 1 ]; then
+  LAUNCHER_ARGS+=("--no-browser")
 fi
 
-run_pnpm dev
+exec node "${LAUNCHER_ARGS[@]}"

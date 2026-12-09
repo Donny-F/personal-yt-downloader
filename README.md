@@ -46,13 +46,16 @@ No pre-installed `pnpm`, `uv`, Python, Docker, or FFmpeg required.
 1. Clone this repository (or download and extract the ZIP).
 2. Double-click **`start.bat`**.
 
-On first run, `start.bat` (via [`scripts/start.ps1`](scripts/start.ps1)) verifies or installs Node.js LTS (via `winget`), sets up `pnpm` (falling back to `npx pnpm`), installs standalone `uv` (which provisions Python 3.11+ and syncs backend dependencies including `yt-dlp` and bundled FFmpeg), creates `.env` from `.env.example`, starts both servers, prints your PC and LAN URLs, and opens `http://localhost:3000`.
+On first run, `start.bat` (via [`scripts/start.ps1`](scripts/start.ps1)) verifies or installs Node.js LTS (via `winget`), sets up `pnpm` (falling back to `npx pnpm`), installs standalone `uv` (which provisions Python 3.11+ and syncs backend dependencies including `yt-dlp` and bundled FFmpeg), creates `.env` from `.env.example`, launches both servers via [`scripts/launcher.mjs`](scripts/launcher.mjs) with a pinned status & URL banner above live logs, and opens the web app automatically.
 
 ```bat
 start.bat -SetupOnly   :: Install tools & dependencies without starting servers
 start.bat -NoBrowser   :: Start servers without auto-opening a browser tab
 start.bat -NoPause     :: Exit immediately on error without waiting for a keypress
+start.bat -Tui         :: Launch with the Turborepo split-pane TUI (pnpm dev) instead
 ```
+
+Inside the launcher window, use `[1]` All / `[2]` Web / `[3]` API to filter logs, `[L]` to hide or show logs, `[O]` to reopen the browser, `↑`/`↓` or `PgUp`/`PgDn` to scroll, and `Ctrl+C` to stop.
 
 #### macOS / Linux
 
@@ -63,7 +66,7 @@ start.bat -NoPause     :: Exit immediately on error without waiting for a keypre
 ./start.sh
 ```
 
-Optional flags: `--setup-only`, `--no-browser`, `--help`.
+Optional flags: `--setup-only`, `--no-browser`, `--tui`, `--help`.
 
 ### Manual Setup (Developers)
 
@@ -132,6 +135,7 @@ personal-yt-downloader/
 ├── packages/
 │   └── shared/              # Shared TypeScript API contracts & formatting helpers
 ├── scripts/
+│   ├── launcher.mjs         # Cross-platform launcher with pinned status/URL banner & live logs
 │   └── start.ps1            # Windows PowerShell 5.1 bootstrap & launcher
 ├── docs/assets/             # Brand SVG assets (light & dark variants)
 ├── storage/                 # Runtime data (gitignored): SQLite DB, cached media & ZIPs
