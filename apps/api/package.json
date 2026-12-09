@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "uv run python -m app.dev",
+    "start": "uv run python -m app.dev --no-reload",
     "build": "uv run python -m compileall -q app",
     "lint": "uv run ruff check app tests",
     "typecheck": "uv run python -m compileall -q app tests",

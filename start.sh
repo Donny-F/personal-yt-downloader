@@ -3,6 +3,8 @@ set -euo pipefail
 
 SETUP_ONLY=0
 NO_BROWSER=0
+DEV_MODE=0
+REBUILD=0
 USE_TUI=0
 
 print_usage() {
@@ -10,12 +12,14 @@ print_usage() {
 Personal YT Downloader Launcher (macOS / Linux)
 
 Usage:
-  ./start.sh [--setup-only] [--no-browser] [--tui] [--help]
+  ./start.sh [--setup-only] [--no-browser] [--dev] [--rebuild] [--tui] [--help]
 
 Options:
   --setup-only   Install/verify tools and dependencies, then exit without starting servers.
   --no-browser   Start servers without opening the web app in your browser automatically.
-  --tui          Launch with the Turborepo split-pane TUI (pnpm dev) instead of the pinned info banner.
+  --dev          Run in development mode (Next.js HMR + FastAPI auto-reload) instead of production build mode.
+  --rebuild      Force a fresh production build of the web app before launching.
+  --tui          Launch in dev mode with the Turborepo split-pane TUI (pnpm dev).
   -h, --help     Show this help message.
 EOF
 }
@@ -27,6 +31,12 @@ while [ "$#" -gt 0 ]; do
       ;;
     --no-browser)
       NO_BROWSER=1
+      ;;
+    --dev)
+      DEV_MODE=1
+      ;;
+    --rebuild)
+      REBUILD=1
       ;;
     --tui)
       USE_TUI=1
@@ -370,6 +380,16 @@ echo "  Installing backend dependencies & Python runtime (uv sync in apps/api)..
 echo "  [OK] Backend dependencies ready."
 
 if [ "$SETUP_ONLY" -eq 1 ]; then
+  if [ "$REBUILD" -eq 1 ]; then
+    BUILD_HELPER="$REPO_ROOT/scripts/ensure-web-build.mjs"
+    if [ ! -f "$BUILD_HELPER" ]; then
+      echo "  [ERROR] Build helper script not found at: $BUILD_HELPER" >&2
+      exit 1
+    fi
+    echo ""
+    echo "Building web production bundle..."
+    node "$BUILD_HELPER" --force
+  fi
   echo ""
   echo "=================================================="
   echo "  Setup complete! All tools and dependencies are ready."
@@ -414,6 +434,24 @@ if [ "$USE_TUI" -eq 1 ]; then
   exit $?
 fi
 
+LAUNCHER_MODE="prod"
+if [ "$DEV_MODE" -eq 1 ]; then
+  LAUNCHER_MODE="dev"
+fi
+
+if [ "$LAUNCHER_MODE" = "prod" ]; then
+  BUILD_HELPER="$REPO_ROOT/scripts/ensure-web-build.mjs"
+  if [ ! -f "$BUILD_HELPER" ]; then
+    echo "  [ERROR] Build helper script not found at: $BUILD_HELPER" >&2
+    exit 1
+  fi
+  BUILD_ARGS=("$BUILD_HELPER")
+  if [ "$REBUILD" -eq 1 ]; then
+    BUILD_ARGS+=("--force")
+  fi
+  node "${BUILD_ARGS[@]}"
+fi
+
 LAUNCHER_PATH="$REPO_ROOT/scripts/launcher.mjs"
 if [ ! -f "$LAUNCHER_PATH" ]; then
   echo "  [ERROR] Launcher script not found at: $LAUNCHER_PATH" >&2
@@ -422,6 +460,7 @@ fi
 
 LAUNCHER_ARGS=(
   "$LAUNCHER_PATH"
+  "--mode" "$LAUNCHER_MODE"
   "--web-port" "$RESOLVED_WEB_PORT"
   "--api-port" "$RESOLVED_API_PORT"
 )

@@ -52,6 +52,9 @@ function printUsage() {
       "  node scripts/launcher.mjs [options]",
       "",
       "Options:",
+      "  --mode <prod|dev>   Launch mode: prod (default, built app) or dev (HMR + reload)",
+      "  --prod              Shorthand for --mode prod",
+      "  --dev               Shorthand for --mode dev",
       "  --web-port <port>   Override Web port (defaults to WEB_PORT or 3000)",
       "  --api-port <port>   Override API port (defaults to API_PORT or 8000)",
       "  --lan-ip <ip>       Override detected LAN IP shown for phone access",
@@ -66,6 +69,7 @@ function printUsage() {
 
 function parseCliArgs(argv) {
   const options = {
+    mode: "prod",
     webPort: null,
     apiPort: null,
     lanIp: null,
@@ -80,6 +84,14 @@ function parseCliArgs(argv) {
     const arg = argv[i];
     if (arg === "-h" || arg === "--help") {
       options.help = true;
+    } else if (arg === "--prod") {
+      options.mode = "prod";
+    } else if (arg === "--dev") {
+      options.mode = "dev";
+    } else if (arg === "--mode" && i + 1 < argv.length) {
+      options.mode = argv[++i] === "dev" ? "dev" : "prod";
+    } else if (arg.startsWith("--mode=")) {
+      options.mode = arg.slice("--mode=".length) === "dev" ? "dev" : "prod";
     } else if (arg === "--no-browser") {
       options.noBrowser = true;
     } else if (arg === "--logs-hidden") {
@@ -234,6 +246,7 @@ function resolveConfig(cliOptions) {
     detectLocalLanIpv4();
 
   return {
+    mode: cliOptions.mode === "dev" ? "dev" : "prod",
     webPort,
     apiPort,
     lanIp: configuredLan,
@@ -572,10 +585,11 @@ async function stopProcessTree(child) {
 }
 
 function createPlainBanner(config) {
+  const modeTag = config.mode === "dev" ? " (dev)" : "";
   const lines = [
     "",
     `${ANSI.green}==================================================${ANSI.reset}`,
-    `${ANSI.brightGreen}  Personal YT Downloader is starting...${ANSI.reset}`,
+    `${ANSI.brightGreen}  Personal YT Downloader${modeTag} is starting...${ANSI.reset}`,
     `${ANSI.gray}--------------------------------------------------${ANSI.reset}`,
     `  On this PC:    ${ANSI.brightCyan}${config.webUrl}${ANSI.reset}`,
   ];
@@ -600,6 +614,20 @@ function main() {
   }
 
   const config = resolveConfig(cliOptions);
+  const webDir = path.join(REPO_ROOT, "apps", "web");
+  const apiDir = path.join(REPO_ROOT, "apps", "api");
+
+  if (config.mode === "prod") {
+    const buildIdPath = path.join(webDir, ".next", "BUILD_ID");
+    if (!fs.existsSync(buildIdPath)) {
+      process.stderr.write(
+        `${ANSI.brightRed}[Personal YT Downloader] Web production build not found (.next/BUILD_ID is missing).${ANSI.reset}\n` +
+          `Run "node scripts/ensure-web-build.mjs" or "start.bat" first, or pass "--dev" to launch in dev mode.\n`,
+      );
+      process.exit(1);
+    }
+  }
+
   const interactive =
     !config.plain &&
     Boolean(process.stdout.isTTY) &&
@@ -763,7 +791,9 @@ function main() {
     const doubleBar = `${ANSI.green}${"=".repeat(width)}${ANSI.reset}`;
     const singleBar = `${ANSI.gray}${"-".repeat(width)}${ANSI.reset}`;
 
-    const title = `${ANSI.bold}${ANSI.brightGreen}  Personal YT Downloader${ANSI.reset}`;
+    const modeSuffix =
+      config.mode === "dev" ? ` ${ANSI.yellow}(dev)${ANSI.reset}` : "";
+    const title = `${ANSI.bold}${ANSI.brightGreen}  Personal YT Downloader${ANSI.reset}${modeSuffix}`;
     const badges = `${formatServiceBadge(services.web)}   ${formatServiceBadge(services.api)}  `;
     const titleLine =
       visibleWidth(title) + visibleWidth(badges) + 1 <= width
@@ -1363,30 +1393,30 @@ function main() {
   }
 
   // Launch Web (Next.js) and API (FastAPI via uv)
-  const webDir = path.join(REPO_ROOT, "apps", "web");
-  const apiDir = path.join(REPO_ROOT, "apps", "api");
+  const webModeArg = config.mode === "dev" ? "dev" : "start";
+  const webExtraEnv =
+    config.mode === "dev"
+      ? { FORCE_COLOR: "1" }
+      : { FORCE_COLOR: "1", NODE_ENV: "production" };
 
   spawnService(
     "web",
     process.execPath,
-    [path.join(webDir, "scripts", "dev.mjs"), "dev"],
+    [path.join(webDir, "scripts", "dev.mjs"), webModeArg],
     webDir,
-    {
-      FORCE_COLOR: "1",
-    },
+    webExtraEnv,
   );
 
-  spawnService(
-    "api",
-    "uv",
-    ["run", "python", "-m", "app.dev"],
-    apiDir,
-    {
-      PYTHONUNBUFFERED: "1",
-      FORCE_COLOR: "1",
-      CLICOLOR_FORCE: "1",
-    },
-  );
+  const apiArgs =
+    config.mode === "dev"
+      ? ["run", "python", "-m", "app.dev"]
+      : ["run", "python", "-m", "app.dev", "--no-reload"];
+
+  spawnService("api", "uv", apiArgs, apiDir, {
+    PYTHONUNBUFFERED: "1",
+    FORCE_COLOR: "1",
+    CLICOLOR_FORCE: "1",
+  });
 
   state.healthTimer = setInterval(() => {
     void pollReadiness();
