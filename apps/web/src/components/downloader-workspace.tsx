@@ -50,6 +50,10 @@ import {
   savePersonalQueue,
   type PersonalQueueState,
 } from "@/lib/personal-queue";
+import {
+  patchUserPreferences,
+  useUserPreferences,
+} from "@/lib/preferences";
 import { formatExpiredReason } from "@/lib/format";
 import { DownloadQueue } from "@/components/download-queue";
 import { Header, type HealthState } from "@/components/header";
@@ -105,6 +109,14 @@ export function DownloaderWorkspace() {
   const [inspectError, setInspectError] = React.useState<string | null>(null);
   const [mediaInfo, setMediaInfo] = React.useState<InfoResponse | null>(null);
   const [isSubmittingJob, setIsSubmittingJob] = React.useState(false);
+
+  // User preferences persisted in localStorage (format, quality, auto-download)
+  const userPreferences = useUserPreferences();
+  const autoDownloadRef = React.useRef(userPreferences.autoDownload);
+
+  React.useEffect(() => {
+    autoDownloadRef.current = userPreferences.autoDownload;
+  }, [userPreferences.autoDownload]);
 
   // Personal browser-scoped live queue state
   const [personalQueue, setPersonalQueue] = React.useState<PersonalQueueState>(
@@ -182,6 +194,7 @@ export function DownloaderWorkspace() {
   const jobStreamsRef = React.useRef<Map<string, () => void>>(new Map());
   const batchStreamsRef = React.useRef<Map<string, () => void>>(new Map());
   const announcedTerminalRef = React.useRef<Set<string>>(new Set());
+  const autoDownloadedRef = React.useRef<Set<string>>(new Set());
   const historyReqIdRef = React.useRef(0);
   const queueJobsRef = React.useRef<JobResponse[]>([]);
   const batchesRef = React.useRef<BatchResponse[]>([]);
@@ -531,10 +544,31 @@ export function DownloaderWorkspace() {
             if (!announcedTerminalRef.current.has(updatedJob.id)) {
               announcedTerminalRef.current.add(updatedJob.id);
               if (updatedJob.status === "completed") {
+                const autoHref = resolveFileUrl(updatedJob.download_url);
+                const shouldAutoSave =
+                  autoDownloadRef.current &&
+                  updatedJob.file_available &&
+                  Boolean(autoHref) &&
+                  !autoDownloadedRef.current.has(updatedJob.id);
+
+                if (shouldAutoSave && autoHref) {
+                  autoDownloadedRef.current.add(updatedJob.id);
+                  updatePersonalQueue((prev) =>
+                    markJobDownloaded(prev, updatedJob.id),
+                  );
+                  triggerBrowserDownload(autoHref, updatedJob.file_name);
+                }
+
                 toast.success(`Ready: ${updatedJob.title}`, {
-                  description: `${updatedJob.media_type.toUpperCase()} · ${
-                    updatedJob.matched_quality || updatedJob.requested_quality
-                  }`,
+                  description: shouldAutoSave
+                    ? `${updatedJob.media_type.toUpperCase()} · ${
+                        updatedJob.matched_quality ||
+                        updatedJob.requested_quality
+                      } · Saving automatically...`
+                    : `${updatedJob.media_type.toUpperCase()} · ${
+                        updatedJob.matched_quality ||
+                        updatedJob.requested_quality
+                      }`,
                 });
                 announce(`Download completed for ${updatedJob.title}`);
               } else if (updatedJob.status === "failed") {
@@ -559,7 +593,12 @@ export function DownloaderWorkspace() {
 
       jobStreamsRef.current.set(jobId, unsubscribe);
     },
-    [announce, syncCompletedQueueItems, triggerHistoryRefresh],
+    [
+      announce,
+      syncCompletedQueueItems,
+      triggerHistoryRefresh,
+      updatePersonalQueue,
+    ],
   );
 
   const ensureBatchSubscription = React.useCallback(
@@ -580,20 +619,47 @@ export function DownloaderWorkspace() {
             const key = `batch:${updatedBatch.id}`;
             if (!announcedTerminalRef.current.has(key)) {
               announcedTerminalRef.current.add(key);
-              if (updatedBatch.status === "completed") {
-                toast.success(`Batch ready: ${updatedBatch.title}`, {
-                  description: updatedBatch.zip_ready
-                    ? `${updatedBatch.completed_items} tracks packaged into ZIP.`
-                    : `${updatedBatch.completed_items} tracks completed.`,
-                });
-                announce(`Batch download completed for ${updatedBatch.title}`);
-              } else if (updatedBatch.status === "partial_failed") {
-                toast.warning(`Batch finished with issues: ${updatedBatch.title}`, {
-                  description: `${updatedBatch.completed_items} completed, ${updatedBatch.failed_items} failed.`,
-                });
-                announce(
-                  `Batch finished with ${updatedBatch.failed_items} failed items`,
-                );
+              if (
+                updatedBatch.status === "completed" ||
+                updatedBatch.status === "partial_failed"
+              ) {
+                const zipHref = resolveFileUrl(updatedBatch.zip_download_url);
+                const shouldAutoSaveZip =
+                  autoDownloadRef.current &&
+                  updatedBatch.zip_ready &&
+                  Boolean(zipHref) &&
+                  !autoDownloadedRef.current.has(key);
+
+                if (shouldAutoSaveZip && zipHref) {
+                  autoDownloadedRef.current.add(key);
+                  updatePersonalQueue((prev) =>
+                    markBatchDownloaded(prev, updatedBatch.id),
+                  );
+                  triggerBrowserDownload(zipHref);
+                }
+
+                if (updatedBatch.status === "completed") {
+                  toast.success(`Batch ready: ${updatedBatch.title}`, {
+                    description: shouldAutoSaveZip
+                      ? `${updatedBatch.completed_items} tracks packaged into ZIP · Saving automatically...`
+                      : updatedBatch.zip_ready
+                        ? `${updatedBatch.completed_items} tracks packaged into ZIP.`
+                        : `${updatedBatch.completed_items} tracks completed.`,
+                  });
+                  announce(`Batch download completed for ${updatedBatch.title}`);
+                } else {
+                  toast.warning(
+                    `Batch finished with issues: ${updatedBatch.title}`,
+                    {
+                      description: shouldAutoSaveZip
+                        ? `${updatedBatch.completed_items} completed, ${updatedBatch.failed_items} failed · Saving ZIP automatically...`
+                        : `${updatedBatch.completed_items} completed, ${updatedBatch.failed_items} failed.`,
+                    },
+                  );
+                  announce(
+                    `Batch finished with ${updatedBatch.failed_items} failed items`,
+                  );
+                }
               } else if (updatedBatch.status === "failed") {
                 toast.error(`Batch failed: ${updatedBatch.title}`);
                 announce(`Batch failed for ${updatedBatch.title}`);
@@ -610,7 +676,12 @@ export function DownloaderWorkspace() {
 
       batchStreamsRef.current.set(batchId, unsubscribe);
     },
-    [announce, syncCompletedQueueItems, triggerHistoryRefresh],
+    [
+      announce,
+      syncCompletedQueueItems,
+      triggerHistoryRefresh,
+      updatePersonalQueue,
+    ],
   );
 
   // Hydrate ONLY this browser's personal queue from localStorage on mount.
@@ -882,8 +953,21 @@ export function DownloaderWorkspace() {
 
         if (job.cache_hit && job.status === "completed") {
           announcedTerminalRef.current.add(job.id);
+          const autoHref = resolveFileUrl(job.download_url);
+          const shouldAutoSave =
+            autoDownloadRef.current &&
+            job.file_available &&
+            Boolean(autoHref) &&
+            !autoDownloadedRef.current.has(job.id);
+          if (shouldAutoSave && autoHref) {
+            autoDownloadedRef.current.add(job.id);
+            updatePersonalQueue((prev) => markJobDownloaded(prev, job.id));
+            triggerBrowserDownload(autoHref, job.file_name);
+          }
           toast.success(`Cache hit: ${job.title}`, {
-            description: "File is ready for immediate download.",
+            description: shouldAutoSave
+              ? "Cached file is saving automatically..."
+              : "File is ready for immediate download.",
           });
           announce(`Cached download ready for ${job.title}`);
         } else if (!isTerminalJobStatus(job.status)) {
@@ -942,12 +1026,32 @@ export function DownloaderWorkspace() {
           batch.jobs.every((j) => isTerminalJobStatus(j.status));
         if (!isTerminalBatchStatus(batch.status) || !allTerminal) {
           announcedTerminalRef.current.delete(`batch:${batch.id}`);
+          autoDownloadedRef.current.delete(`batch:${batch.id}`);
           ensureBatchSubscription(batch.id);
+          toast.info(`Batch queued: ${batch.title}`, {
+            description: `${batch.total_items} videos · ${option.type.toUpperCase()} ${option.quality}`,
+          });
+        } else {
+          const key = `batch:${batch.id}`;
+          announcedTerminalRef.current.add(key);
+          const zipHref = resolveFileUrl(batch.zip_download_url);
+          const shouldAutoSaveZip =
+            autoDownloadRef.current &&
+            batch.zip_ready &&
+            Boolean(zipHref) &&
+            !autoDownloadedRef.current.has(key);
+          if (shouldAutoSaveZip && zipHref) {
+            autoDownloadedRef.current.add(key);
+            updatePersonalQueue((prev) => markBatchDownloaded(prev, batch.id));
+            triggerBrowserDownload(zipHref);
+          }
+          toast.success(`Batch ready: ${batch.title}`, {
+            description: shouldAutoSaveZip
+              ? `${batch.completed_items} cached tracks · Saving ZIP automatically...`
+              : `${batch.completed_items} tracks ready for download.`,
+          });
         }
 
-        toast.info(`Batch queued: ${batch.title}`, {
-          description: `${batch.total_items} videos · ${option.type.toUpperCase()} ${option.quality}`,
-        });
         announce(
           `Queued batch download of ${batch.total_items} videos from ${batch.title}`,
         );
@@ -1013,9 +1117,11 @@ export function DownloaderWorkspace() {
       try {
         const retried = await retryJob(jobId);
         announcedTerminalRef.current.delete(retried.id);
+        autoDownloadedRef.current.delete(retried.id);
 
         if (retried.batch_id) {
           announcedTerminalRef.current.delete(`batch:${retried.batch_id}`);
+          autoDownloadedRef.current.delete(`batch:${retried.batch_id}`);
           try {
             const refreshedBatch = await getBatch(retried.batch_id);
             updatePersonalQueue((prev) =>
@@ -1101,11 +1207,13 @@ export function DownloaderWorkspace() {
       try {
         const updated = await retryFailedBatchJobs(batchId);
         announcedTerminalRef.current.delete(`batch:${updated.id}`);
+        autoDownloadedRef.current.delete(`batch:${updated.id}`);
         const requeuedIds = updated.jobs
           .filter((job) => !isTerminalJobStatus(job.status))
           .map((job) => job.id);
         for (const jobId of requeuedIds) {
           announcedTerminalRef.current.delete(jobId);
+          autoDownloadedRef.current.delete(jobId);
         }
         updatePersonalQueue((prev) =>
           resetBatchTracksDownload(prev, updated.id, requeuedIds),
@@ -1449,6 +1557,10 @@ export function DownloaderWorkspace() {
                 key={mediaInfo.video_id}
                 video={mediaInfo}
                 isSubmitting={isSubmittingJob}
+                preferredMediaType={userPreferences.mediaType}
+                preferredMp3Quality={userPreferences.mp3Quality}
+                preferredMp4Quality={userPreferences.mp4Quality}
+                onPreferencesChange={patchUserPreferences}
                 onDownload={(opt) => void handleCreateDownload(opt)}
                 onSwitchToPlaylist={handleSwitchToPlaylist}
               />
@@ -1457,6 +1569,10 @@ export function DownloaderWorkspace() {
                 key={mediaInfo.playlist_id}
                 playlist={mediaInfo}
                 isSubmitting={isSubmittingJob}
+                preferredMediaType={userPreferences.mediaType}
+                preferredMp3Quality={userPreferences.mp3Quality}
+                preferredMp4Quality={userPreferences.mp4Quality}
+                onPreferencesChange={patchUserPreferences}
                 onQueueBatch={(ids, opt) => void handleCreateBatch(ids, opt)}
                 onInspectVideo={handleInspectPlaylistVideo}
               />
@@ -1473,6 +1589,10 @@ export function DownloaderWorkspace() {
           downloadedBatchAt={downloadedBatchAt}
           batchDownloadedTrackIds={batchDownloadedTrackIds}
           isInitialLoading={isQueueLoading}
+          autoDownload={userPreferences.autoDownload}
+          onAutoDownloadChange={(enabled) =>
+            patchUserPreferences({ autoDownload: enabled })
+          }
           onCancelJob={(id) => void handleCancelJob(id)}
           onRetryJob={(id) => void handleRetryJob(id)}
           onCancelBatch={(id) => void handleCancelBatch(id)}

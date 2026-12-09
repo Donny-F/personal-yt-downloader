@@ -28,6 +28,10 @@ import {
   type VideoInfoResponse,
 } from "@yt-downloader/shared";
 import { formatUploadDate, formatViews } from "@/lib/format";
+import {
+  resolvePreferredMp4Quality,
+  type UserPreferences,
+} from "@/lib/preferences";
 import { InfoTooltip } from "@/components/info-tooltip";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -45,6 +49,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 interface VideoPreviewCardProps {
   video: VideoInfoResponse;
   isSubmitting: boolean;
+  preferredMediaType: MediaType;
+  preferredMp3Quality: Mp3Quality;
+  preferredMp4Quality: string;
+  onPreferencesChange: (
+    patch: Partial<Pick<UserPreferences, "mediaType" | "mp3Quality" | "mp4Quality">>,
+  ) => void;
   onDownload: (option: DownloadOption) => void;
   onSwitchToPlaylist: () => void;
 }
@@ -59,6 +69,10 @@ const MP3_PROFILES: Record<Mp3Quality, { label: string; hint: string }> = {
 export function VideoPreviewCard({
   video,
   isSubmitting,
+  preferredMediaType,
+  preferredMp3Quality,
+  preferredMp4Quality,
+  onPreferencesChange,
   onDownload,
   onSwitchToPlaylist,
 }: VideoPreviewCardProps) {
@@ -66,24 +80,45 @@ export function VideoPreviewCard({
     video.mp3_qualities.length > 0 ? video.mp3_qualities : MP3_QUALITIES;
   const mp4Options = video.mp4_qualities;
 
+  const canUseMp4 =
+    video.available_types.includes("mp4") && mp4Options.length > 0;
   const defaultMediaType: MediaType =
-    video.available_types.includes("mp4") && mp4Options.length > 0
-      ? "mp4"
-      : "mp3";
+    preferredMediaType === "mp3"
+      ? "mp3"
+      : canUseMp4
+        ? "mp4"
+        : "mp3";
 
-  const defaultMp3: Mp3Quality = mp3Options.includes("320kbps")
-    ? "320kbps"
-    : mp3Options[mp3Options.length - 1] ?? "320kbps";
+  const defaultMp3: Mp3Quality = mp3Options.includes(preferredMp3Quality)
+    ? preferredMp3Quality
+    : mp3Options.includes("320kbps")
+      ? "320kbps"
+      : mp3Options[mp3Options.length - 1] ?? "320kbps";
 
-  const defaultMp4 =
-    mp4Options.find((opt) => opt.quality === "1080p")?.quality ??
-    mp4Options[0]?.quality ??
-    "";
+  const defaultMp4 = resolvePreferredMp4Quality(
+    preferredMp4Quality,
+    mp4Options,
+  );
 
   const [mediaType, setMediaType] = React.useState<MediaType>(defaultMediaType);
   const [mp3Quality, setMp3Quality] = React.useState<Mp3Quality>(defaultMp3);
   const [mp4Quality, setMp4Quality] = React.useState<string>(defaultMp4);
   const [descriptionOpen, setDescriptionOpen] = React.useState(false);
+
+  const handleMediaTypeChange = (next: MediaType) => {
+    setMediaType(next);
+    onPreferencesChange({ mediaType: next });
+  };
+
+  const handleMp3QualityChange = (next: Mp3Quality) => {
+    setMp3Quality(next);
+    onPreferencesChange({ mp3Quality: next });
+  };
+
+  const handleMp4QualityChange = (next: string) => {
+    setMp4Quality(next);
+    onPreferencesChange({ mp4Quality: next });
+  };
 
   const selectedMp4Option = mp4Options.find(
     (opt) => opt.quality === mp4Quality,
@@ -261,7 +296,7 @@ export function VideoPreviewCard({
 
           <Tabs
             value={mediaType}
-            onValueChange={(val) => setMediaType(val as MediaType)}
+            onValueChange={(val) => handleMediaTypeChange(val as MediaType)}
             className="gap-3"
           >
             <TabsList className="grid w-full max-w-sm grid-cols-2">
@@ -284,7 +319,9 @@ export function VideoPreviewCard({
             <TabsContent value="mp3" className="space-y-3">
               <RadioGroup
                 value={mp3Quality}
-                onValueChange={(val) => setMp3Quality(val as Mp3Quality)}
+                onValueChange={(val) =>
+                  handleMp3QualityChange(val as Mp3Quality)
+                }
                 aria-label="Select MP3 audio bitrate"
                 className="grid gap-2.5 sm:grid-cols-2"
               >
@@ -346,7 +383,7 @@ export function VideoPreviewCard({
                 <>
                   <RadioGroup
                     value={mp4Quality}
-                    onValueChange={setMp4Quality}
+                    onValueChange={handleMp4QualityChange}
                     aria-label="Select native MP4 video resolution"
                     className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3"
                   >
