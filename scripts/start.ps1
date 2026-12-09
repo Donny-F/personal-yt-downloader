@@ -3,6 +3,8 @@ param(
     [switch]$SetupOnly,
     [switch]$NoBrowser,
     [switch]$NoPause,
+    [switch]$Dev,
+    [switch]$Rebuild,
     [switch]$Tui,
     [switch]$Help
 )
@@ -21,13 +23,15 @@ if ($Help) {
     Write-Host ""
     Write-Host "Personal YT Downloader Launcher (Windows)" -ForegroundColor Cyan
     Write-Host "Usage:"
-    Write-Host "  start.bat [-SetupOnly] [-NoBrowser] [-NoPause] [-Tui] [-Help]"
+    Write-Host "  start.bat [-SetupOnly] [-NoBrowser] [-NoPause] [-Dev] [-Rebuild] [-Tui] [-Help]"
     Write-Host ""
     Write-Host "Options:"
     Write-Host "  -SetupOnly   Install/verify tools and dependencies, then exit without starting servers."
     Write-Host "  -NoBrowser   Start servers without opening the web app in your browser automatically."
     Write-Host "  -NoPause     Do not wait for a keypress if an error occurs."
-    Write-Host "  -Tui         Launch with the Turborepo split-pane TUI (pnpm dev) instead of the pinned info banner."
+    Write-Host "  -Dev         Run in development mode (Next.js HMR + FastAPI auto-reload) instead of production build mode."
+    Write-Host "  -Rebuild     Force a fresh production build of the web app before launching."
+    Write-Host "  -Tui         Launch in dev mode with the Turborepo split-pane TUI (pnpm dev)."
     Write-Host "  -Help        Show this help message."
     Write-Host ""
     exit 0
@@ -465,6 +469,20 @@ if ($uvSyncExit -ne 0) {
 Write-Ok "Backend dependencies ready."
 
 if ($SetupOnly) {
+    if ($Rebuild) {
+        $buildHelper = Join-Path $RepoRoot "scripts\ensure-web-build.mjs"
+        if (-not (Test-Path -LiteralPath $buildHelper -PathType Leaf)) {
+            Write-Fail "Build helper script not found at: $buildHelper"
+            exit 1
+        }
+        Write-Step "Building web production bundle..."
+        Set-Location -LiteralPath $RepoRoot
+        $global:LASTEXITCODE = 0
+        & node $buildHelper --force
+        if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+        }
+    }
     Write-Host ""
     Write-Host "==================================================" -ForegroundColor Green
     Write-Host "  Setup complete! All tools and dependencies are ready." -ForegroundColor Green
@@ -507,6 +525,32 @@ if ($Tui) {
     exit $LASTEXITCODE
 }
 
+$launcherMode = "prod"
+if ($Dev) {
+    $launcherMode = "dev"
+}
+
+if ($launcherMode -eq "prod") {
+    $buildHelper = Join-Path $RepoRoot "scripts\ensure-web-build.mjs"
+    if (-not (Test-Path -LiteralPath $buildHelper -PathType Leaf)) {
+        Write-Fail "Build helper script not found at: $buildHelper"
+        exit 1
+    }
+
+    $buildArgs = @($buildHelper)
+    if ($Rebuild) {
+        $buildArgs += "--force"
+    }
+
+    Set-Location -LiteralPath $RepoRoot
+    $global:LASTEXITCODE = 0
+    & node @buildArgs
+    if ($LASTEXITCODE -ne 0) {
+        Write-Fail "Web production build failed with exit code $LASTEXITCODE."
+        exit $LASTEXITCODE
+    }
+}
+
 $launcherPath = Join-Path $RepoRoot "scripts\launcher.mjs"
 if (-not (Test-Path -LiteralPath $launcherPath -PathType Leaf)) {
     Write-Fail "Launcher script not found at: $launcherPath"
@@ -515,6 +559,7 @@ if (-not (Test-Path -LiteralPath $launcherPath -PathType Leaf)) {
 
 $launcherArgs = @(
     $launcherPath,
+    "--mode", $launcherMode,
     "--web-port", "$webPort",
     "--api-port", "$apiPort"
 )
