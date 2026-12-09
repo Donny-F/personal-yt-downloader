@@ -50,30 +50,32 @@ Once running, the launcher pins a status card at the top of the terminal window 
 - **Status indicators** show when both **Web** and **API** are ready.
 - **On this PC** & **On your phone** display the exact links to open the app.
 - Press **`Ctrl+C`** (or close the window) to stop both servers cleanly.
-- Shortcuts: **`[O]`** reopen browser • **`[L]`** hide/show logs • **`[1]`** All / **`[2]`** Web / **`[3]`** API • **`↑`/`↓`** or **`PgUp`/`PgDn`** scroll logs.
+- Shortcuts: **`[O]`** reopen browser • **`[Q]`** phone QR code • **`[L]`** hide/show logs • **`[1]`** All / **`[2]`** Web / **`[3]`** API • **`↑`/`↓`** or **`PgUp`/`PgDn`** scroll logs.
 
 <details>
 <summary><strong>Launcher flags &amp; what happens on first run</strong></summary>
 
-On first run, `start.bat` ([`scripts/start.ps1`](scripts/start.ps1)) and [`start.sh`](start.sh) check or install Node.js (via `winget` on Windows), `pnpm`, and standalone `uv` (which provisions Python 3.11+, `yt-dlp`, and bundled FFmpeg), create `.env` from `.env.example`, build the optimized web app via [`scripts/ensure-web-build.mjs`](scripts/ensure-web-build.mjs), and start both servers in production mode via [`scripts/launcher.mjs`](scripts/launcher.mjs).
+On first run, `start.bat` ([`scripts/start.ps1`](scripts/start.ps1)) and [`start.sh`](start.sh) check or install Node.js (via `winget` on Windows), `pnpm`, and standalone `uv` (which provisions Python 3.11+, `yt-dlp`, and bundled FFmpeg), create `.env` from `.env.example`, check PyPI for newer `yt-dlp` releases (prompting with an 8s auto-skip countdown if an update is available), build the optimized web app via [`scripts/ensure-web-build.mjs`](scripts/ensure-web-build.mjs), and start both servers in production mode via [`scripts/launcher.mjs`](scripts/launcher.mjs).
 
 Subsequent launches skip the build automatically (starting in under a second) and only rebuild when frontend files or `API_PORT` / `NEXT_PUBLIC_API_URL` change.
 
 **Windows (`start.bat`):**
 
 ```bat
-start.bat -SetupOnly   :: Install tools & dependencies without starting servers
-start.bat -NoBrowser   :: Start servers without auto-opening a browser tab
-start.bat -NoPause     :: Exit immediately on error without waiting for a keypress
-start.bat -Dev         :: Run in dev mode (Next.js HMR + FastAPI auto-reload)
-start.bat -Rebuild     :: Force a fresh production build of the web app
-start.bat -Tui         :: Launch in dev mode with the Turborepo split-pane TUI (pnpm dev)
+start.bat -SetupOnly       :: Install tools & dependencies without starting servers
+start.bat -NoBrowser       :: Start servers without auto-opening a browser tab
+start.bat -NoPause         :: Exit immediately on error without waiting for a keypress
+start.bat -Dev             :: Run in dev mode (Next.js HMR + FastAPI auto-reload)
+start.bat -Rebuild         :: Force a fresh production build of the web app
+start.bat -UpdateYtDlp     :: Upgrade yt-dlp immediately without prompting
+start.bat -SkipYtDlpCheck  :: Skip checking PyPI for yt-dlp updates on startup
+start.bat -Tui             :: Launch in dev mode with the Turborepo split-pane TUI (pnpm dev)
 ```
 
 **macOS / Linux (`./start.sh`):**
 
 ```bash
-./start.sh [--setup-only] [--no-browser] [--dev] [--rebuild] [--tui] [--help]
+./start.sh [--setup-only] [--no-browser] [--dev] [--rebuild] [--update-ytdlp] [--skip-ytdlp-check] [--tui] [--help]
 ```
 
 </details>
@@ -92,8 +94,8 @@ start.bat -Tui         :: Launch in dev mode with the Turborepo split-pane TUI (
 Both the web server (`0.0.0.0:3000`) and API (`0.0.0.0:8000`) listen on your local network by default:
 
 1. Start the app with **`start.bat`** or **`./start.sh`**.
-2. Look at the **`On your phone:`** link pinned at the top of the launcher window (e.g. `http://192.168.1.6:3000`).
-3. Open that address on your phone or tablet connected to the **same Wi-Fi** — the web app automatically routes API requests to your PC's LAN address while keeping `localhost` working on the host PC.
+2. Scan the **Phone QR** code (click **Phone QR** in the web header on your PC, or press **`[Q]`** in the launcher terminal), or type the **`On your phone:`** link pinned at the top of the launcher window (e.g. `http://192.168.1.6:3000`).
+3. Open it on your phone or tablet connected to the **same Wi-Fi** — the web app automatically routes API requests to your PC's LAN address while keeping `localhost` working on the host PC.
 
 > [!TIP]
 > Private RFC 1918 LAN IPs (`192.168.x.x`, `10.x.x.x`, `172.16–31.x.x`) are allowed automatically by FastAPI CORS. Set `LOCAL_IP` in `.env` if you connect over Tailscale or a custom hostname (this also updates the phone URL in the launcher banner). On Windows, ensure your Wi-Fi/Ethernet network profile is set to **Private** and Windows Firewall allows Node.js (`:3000`) and Python (`:8000`).
@@ -159,8 +161,9 @@ personal-yt-downloader/
 ├── packages/
 │   └── shared/              # Shared TypeScript API contracts & formatting helpers
 ├── scripts/
+│   ├── check-ytdlp-update.mjs # Interactive startup check & updater for yt-dlp
 │   ├── ensure-web-build.mjs # Smart fingerprint check & auto-builder for Next.js prod bundle
-│   ├── launcher.mjs         # Cross-platform launcher with pinned status/URL banner & live logs
+│   ├── launcher.mjs         # Cross-platform launcher with pinned status/URL banner, QR & live logs
 │   └── start.ps1            # Windows PowerShell 5.1 bootstrap & launcher
 ├── docs/assets/             # Brand SVG assets (light & dark variants)
 ├── storage/                 # Runtime data (gitignored): SQLite DB, cached media & ZIPs

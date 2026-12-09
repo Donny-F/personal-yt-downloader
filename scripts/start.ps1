@@ -5,6 +5,8 @@ param(
     [switch]$NoPause,
     [switch]$Dev,
     [switch]$Rebuild,
+    [switch]$UpdateYtDlp,
+    [switch]$SkipYtDlpCheck,
     [switch]$Tui,
     [switch]$Help
 )
@@ -23,16 +25,18 @@ if ($Help) {
     Write-Host ""
     Write-Host "Personal YT Downloader Launcher (Windows)" -ForegroundColor Cyan
     Write-Host "Usage:"
-    Write-Host "  start.bat [-SetupOnly] [-NoBrowser] [-NoPause] [-Dev] [-Rebuild] [-Tui] [-Help]"
+    Write-Host "  start.bat [-SetupOnly] [-NoBrowser] [-NoPause] [-Dev] [-Rebuild] [-UpdateYtDlp] [-SkipYtDlpCheck] [-Tui] [-Help]"
     Write-Host ""
     Write-Host "Options:"
-    Write-Host "  -SetupOnly   Install/verify tools and dependencies, then exit without starting servers."
-    Write-Host "  -NoBrowser   Start servers without opening the web app in your browser automatically."
-    Write-Host "  -NoPause     Do not wait for a keypress if an error occurs."
-    Write-Host "  -Dev         Run in development mode (Next.js HMR + FastAPI auto-reload) instead of production build mode."
-    Write-Host "  -Rebuild     Force a fresh production build of the web app before launching."
-    Write-Host "  -Tui         Launch in dev mode with the Turborepo split-pane TUI (pnpm dev)."
-    Write-Host "  -Help        Show this help message."
+    Write-Host "  -SetupOnly       Install/verify tools and dependencies, then exit without starting servers."
+    Write-Host "  -NoBrowser       Start servers without opening the web app in your browser automatically."
+    Write-Host "  -NoPause         Do not wait for a keypress if an error occurs."
+    Write-Host "  -Dev             Run in development mode (Next.js HMR + FastAPI auto-reload) instead of production build mode."
+    Write-Host "  -Rebuild         Force a fresh production build of the web app before launching."
+    Write-Host "  -UpdateYtDlp     Upgrade yt-dlp to the latest version immediately without prompting."
+    Write-Host "  -SkipYtDlpCheck  Skip checking PyPI for yt-dlp updates on startup."
+    Write-Host "  -Tui             Launch in dev mode with the Turborepo split-pane TUI (pnpm dev)."
+    Write-Host "  -Help            Show this help message."
     Write-Host ""
     exit 0
 }
@@ -467,6 +471,22 @@ if ($uvSyncExit -ne 0) {
     exit $uvSyncExit
 }
 Write-Ok "Backend dependencies ready."
+
+$ytdlpCheckHelper = Join-Path $RepoRoot "scripts\check-ytdlp-update.mjs"
+if ((-not $SkipYtDlpCheck) -and (Test-Path -LiteralPath $ytdlpCheckHelper -PathType Leaf)) {
+    if ($UpdateYtDlp -or (-not $SetupOnly)) {
+        $ytdlpArgs = @($ytdlpCheckHelper)
+        if ($UpdateYtDlp) {
+            $ytdlpArgs += "--update"
+        }
+        Set-Location -LiteralPath $RepoRoot
+        $global:LASTEXITCODE = 0
+        & node @ytdlpArgs
+        if ($LASTEXITCODE -eq 130) {
+            exit 0
+        }
+    }
+}
 
 if ($SetupOnly) {
     if ($Rebuild) {

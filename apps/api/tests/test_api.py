@@ -1965,3 +1965,41 @@ async def test_history_date_filters_and_batch_summaries(
         },
     )
     assert res_bad.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_health_exposes_lan_ip_web_port_and_ytdlp_update_status(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.config import settings
+    from app.services import system_info
+    from app.services.system_info import is_newer_version, ytdlp_update_checker
+
+    assert is_newer_version("2026.03.17", "2026.04.01") is True
+    assert is_newer_version("2026.03.17", "2026.3.17") is False
+    assert is_newer_version("2026.04.01", "2026.03.17") is False
+    assert is_newer_version("2026.03.17", None) is False
+
+    monkeypatch.setattr(settings, "local_ip", "192.168.1.42")
+    monkeypatch.setattr(settings, "web_port", 5612)
+
+    async def fake_fetch_latest(*, timeout_seconds: float = 3.0) -> str | None:
+        _ = timeout_seconds
+        return "2099.12.31"
+
+    monkeypatch.setattr(system_info, "fetch_latest_ytdlp_version", fake_fetch_latest)
+    ytdlp_update_checker.reset()
+    try:
+        latest = await ytdlp_update_checker.check_now()
+        assert latest == "2099.12.31"
+
+        resp = await client.get("/health")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["lan_ip"] == "192.168.1.42"
+        assert body["web_port"] == 5612
+        assert body["yt_dlp_latest_version"] == "2099.12.31"
+        assert body["yt_dlp_update_available"] is True
+    finally:
+        ytdlp_update_checker.reset()

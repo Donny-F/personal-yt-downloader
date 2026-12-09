@@ -5,6 +5,8 @@ SETUP_ONLY=0
 NO_BROWSER=0
 DEV_MODE=0
 REBUILD=0
+UPDATE_YTDLP=0
+SKIP_YTDLP_CHECK=0
 USE_TUI=0
 
 print_usage() {
@@ -12,15 +14,17 @@ print_usage() {
 Personal YT Downloader Launcher (macOS / Linux)
 
 Usage:
-  ./start.sh [--setup-only] [--no-browser] [--dev] [--rebuild] [--tui] [--help]
+  ./start.sh [--setup-only] [--no-browser] [--dev] [--rebuild] [--update-ytdlp] [--skip-ytdlp-check] [--tui] [--help]
 
 Options:
-  --setup-only   Install/verify tools and dependencies, then exit without starting servers.
-  --no-browser   Start servers without opening the web app in your browser automatically.
-  --dev          Run in development mode (Next.js HMR + FastAPI auto-reload) instead of production build mode.
-  --rebuild      Force a fresh production build of the web app before launching.
-  --tui          Launch in dev mode with the Turborepo split-pane TUI (pnpm dev).
-  -h, --help     Show this help message.
+  --setup-only        Install/verify tools and dependencies, then exit without starting servers.
+  --no-browser        Start servers without opening the web app in your browser automatically.
+  --dev               Run in development mode (Next.js HMR + FastAPI auto-reload) instead of production build mode.
+  --rebuild           Force a fresh production build of the web app before launching.
+  --update-ytdlp      Upgrade yt-dlp to the latest version immediately without prompting.
+  --skip-ytdlp-check  Skip checking PyPI for yt-dlp updates on startup.
+  --tui               Launch in dev mode with the Turborepo split-pane TUI (pnpm dev).
+  -h, --help          Show this help message.
 EOF
 }
 
@@ -37,6 +41,12 @@ while [ "$#" -gt 0 ]; do
       ;;
     --rebuild)
       REBUILD=1
+      ;;
+    --update-ytdlp)
+      UPDATE_YTDLP=1
+      ;;
+    --skip-ytdlp-check)
+      SKIP_YTDLP_CHECK=1
       ;;
     --tui)
       USE_TUI=1
@@ -378,6 +388,23 @@ echo "  [OK] Frontend & workspace dependencies ready."
 echo "  Installing backend dependencies & Python runtime (uv sync in apps/api)..."
 (cd "$REPO_ROOT/apps/api" && uv sync)
 echo "  [OK] Backend dependencies ready."
+
+YTDLP_CHECK_HELPER="$REPO_ROOT/scripts/check-ytdlp-update.mjs"
+if [ "$SKIP_YTDLP_CHECK" -eq 0 ] && [ -f "$YTDLP_CHECK_HELPER" ]; then
+  if [ "$UPDATE_YTDLP" -eq 1 ] || [ "$SETUP_ONLY" -eq 0 ]; then
+    YTDLP_ARGS=("$YTDLP_CHECK_HELPER")
+    if [ "$UPDATE_YTDLP" -eq 1 ]; then
+      YTDLP_ARGS+=("--update")
+    fi
+    set +e
+    node "${YTDLP_ARGS[@]}"
+    YTDLP_EXIT=$?
+    set -e
+    if [ "$YTDLP_EXIT" -eq 130 ]; then
+      exit 0
+    fi
+  fi
+fi
 
 if [ "$SETUP_ONLY" -eq 1 ]; then
   if [ "$REBUILD" -eq 1 ]; then

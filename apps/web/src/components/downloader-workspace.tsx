@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { ArrowUpCircle, X } from "lucide-react";
 import { toast } from "sonner";
 import type {
   BatchResponse,
@@ -66,6 +67,8 @@ import { HistoryPanel } from "@/components/history-panel";
 import { PlaylistPreviewCard } from "@/components/playlist-preview-card";
 import { UrlInspector } from "@/components/url-inspector";
 import { VideoPreviewCard } from "@/components/video-preview-card";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 
 const HISTORY_PAGE_SIZE = 15;
 const MAX_RECENT_QUEUE_JOBS = 12;
@@ -106,6 +109,9 @@ export function DownloaderWorkspace() {
   const [healthState, setHealthState] =
     React.useState<HealthState>("checking");
   const [isCheckingHealth, setIsCheckingHealth] = React.useState(false);
+  const [dismissedYtdlpVersion, setDismissedYtdlpVersion] = React.useState<
+    string | null
+  >(null);
 
   // URL inspector & media preview state
   const [url, setUrl] = React.useState("");
@@ -1677,6 +1683,50 @@ export function DownloaderWorkspace() {
         id="workspace-main"
         className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-8 px-4 py-6 sm:px-6 sm:py-8"
       >
+        {health?.yt_dlp_update_available &&
+        health.yt_dlp_latest_version &&
+        dismissedYtdlpVersion !== health.yt_dlp_latest_version ? (
+          <Alert className="border-status-warning/40 bg-status-warning/10">
+            <ArrowUpCircle
+              aria-hidden="true"
+              className="size-4 text-status-warning"
+            />
+            <div className="col-start-2 flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <AlertTitle className="text-foreground">
+                  yt-dlp update available ({health.yt_dlp_version} &rarr;{" "}
+                  {health.yt_dlp_latest_version})
+                </AlertTitle>
+                <AlertDescription className="text-muted-foreground">
+                  Restart{" "}
+                  <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">
+                    start.bat
+                  </code>{" "}
+                  (or{" "}
+                  <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">
+                    ./start.sh
+                  </code>
+                  ) and press{" "}
+                  <strong className="font-semibold text-foreground">Y</strong>{" "}
+                  when prompted to keep YouTube downloads working smoothly.
+                </AlertDescription>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                onClick={() =>
+                  setDismissedYtdlpVersion(health.yt_dlp_latest_version ?? null)
+                }
+                aria-label="Dismiss yt-dlp update notice"
+                className="shrink-0 text-muted-foreground hover:text-foreground"
+              >
+                <X aria-hidden="true" className="size-3.5" />
+              </Button>
+            </div>
+          </Alert>
+        ) : null}
+
         <UrlInspector
           url={url}
           onUrlChange={setUrl}
