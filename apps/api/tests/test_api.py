@@ -2193,3 +2193,143 @@ async def test_health_exposes_lan_ip_web_port_and_ytdlp_update_status(
         assert body["yt_dlp_update_available"] is True
     finally:
         ytdlp_update_checker.reset()
+
+
+@pytest.mark.asyncio
+async def test_standalone_static_ui_serving_and_project_root_detection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.config import Settings, detect_project_root
+    from app.main import create_app
+
+    # Project root detection works for both monorepo and standalone layouts
+    mono_api = tmp_path / "monorepo" / "apps" / "api"
+    standalone_api = tmp_path / "standalone" / "api"
+    assert detect_project_root(mono_api) == tmp_path / "monorepo"
+    assert detect_project_root(standalone_api) == tmp_path / "standalone"
+
+    # PORT overrides API_PORT cleanly when set
+    cfg_default = Settings(_env_file=None, api_port=8123)
+    assert cfg_default.effective_api_port == 8123
+    cfg_port = Settings(_env_file=None, api_port=8123, port=4567)
+    assert cfg_port.effective_api_port == 4567
+
+    # Create a fake static web export + secret sibling file outside web/
+    (tmp_path / "secret.txt").write_text("top-secret", encoding="utf-8")
+    web_dir = tmp_path / "web"
+    (web_dir / "_next" / "static").mkdir(parents=True)
+    (web_dir / "index.html").write_text("<html><body>YT UI OK</body></html>", encoding="utf-8")
+    (web_dir / "404.html").write_text("<html><body>Custom 404</body></html>", encoding="utf-8")
+    (web_dir / "icon.svg").write_text("<svg></svg>", encoding="utf-8")
+    (web_dir / "_next" / "static" / "app.js").write_text("console.log('ok');", encoding="utf-8")
+
+    monkeypatch.setattr("app.main.settings.port", 4567)
+    standalone_app = create_app(web_dist_dir=web_dir)
+
+    transport = httpx.ASGITransport(app=standalone_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+        root_resp = await ac.get("/")
+        assert root_resp.status_code == 200
+        assert "YT UI OK" in root_resp.text
+        assert root_resp.headers["cache-control"] == "no-cache"
+
+        icon_resp = await ac.get("/icon.svg")
+        assert icon_resp.status_code == 200
+        assert "<svg>" in icon_resp.text
+
+        asset_resp = await ac.get("/_next/static/app.js")
+        assert asset_resp.status_code == 200
+        assert "console.log('ok')" in asset_resp.text
+
+        health_resp = await ac.get("/health")
+        assert health_resp.status_code == 200
+        health_body = health_resp.json()
+        assert health_body["standalone_ui"] is True
+        assert health_body["web_port"] == 4567
+
+        # Unknown /api/* routes must stay JSON 404 (never fall back to HTML)
+        api_404 = await ac.get("/api/v1/does-not-exist")
+        assert api_404.status_code == 404
+        assert api_404.headers["content-type"].startswith("application/json")
+
+        # Unknown UI routes render exported 404.html with 404 status
+        ui_404 = await ac.get("/some-unknown-page")
+        assert ui_404.status_code == 404
+        assert "Custom 404" in ui_404.text
+
+        # Directory traversal outside web/ is blocked
+        traversal = await ac.get("/%2e%2e/secret.txt")
+        assert traversal.status_code == 404
+        assert "top-secret" not in traversal.text
+
+
+def test_standalone_sticky_tui_frame_rendering() -> None:
+    from app.cli import (
+        TuiConfig,
+        TuiState,
+        _LogEntry,
+        build_terminal_qr,
+        build_tui_frame_lines,
+        sanitize_log_line,
+        visible_width,
+        wrap_ansi_text,
+    )
+
+    assert sanitize_log_line("old\rINFO:     Ready\n") == "INFO:     Ready"
+    assert visible_width("\x1b[32mINFO:\x1b[0m ok") == 8
+    wrapped = wrap_ansi_text("hello world from uvicorn", 14, "  ", "  ")
+    assert len(wrapped) >= 2
+    assert all(visible_width(line) <= 14 for line in wrapped)
+
+    qr = build_terminal_qr("http://192.168.1.4:8000")
+    assert qr is not None
+    assert len(qr[0]) >= 10
+
+    cfg = TuiConfig(
+        port=8000,
+        local_url="http://localhost:8000",
+        lan_url="http://192.168.1.4:8000",
+        docs_url="http://localhost:8000/docs",
+        standalone_ui=True,
+        ytdlp_version="2026.12.06",
+        ffmpeg_label="system PATH",
+        qr_art=qr,
+    )
+    state = TuiState(
+        status="ready",
+        logs=[_LogEntry(text=f"INFO:     line {i}") for i in range(40)],
+    )
+
+    # Normal log mode: fixed height, pinned header on top, live logs at bottom
+    frame = build_tui_frame_lines(cfg, state, cols=100, rows=28)
+    assert len(frame) == 28
+    assert "Personal YT Downloader" in frame[1]
+    assert "Server: Ready" in frame[1]
+    assert "http://localhost:8000" in frame[3]
+    assert "http://192.168.1.4:8000" in frame[4]
+    assert "line 39" in frame[-1]
+
+    # Scrolling keeps the pinned header intact at row 1 while shifting only log lines
+    state.scroll_offset = 10
+    scrolled = build_tui_frame_lines(cfg, state, cols=100, rows=28)
+    assert len(scrolled) == 28
+    assert "Personal YT Downloader" in scrolled[1]
+    assert "Scrolled (-10)" in scrolled[9]
+    assert "line 29" in scrolled[-1]
+
+    # Toggling Phone QR replaces log pane with centered QR while header stays pinned
+    state.qr_visible = True
+    qr_frame = build_tui_frame_lines(cfg, state, cols=100, rows=30)
+    assert len(qr_frame) == 30
+    assert "Personal YT Downloader" in qr_frame[1]
+    assert "[Q] Back to logs" in qr_frame[7]
+    assert any("Scan with your phone camera" in line for line in qr_frame)
+
+    # Hiding logs shows hidden notice while keeping header pinned
+    state.qr_visible = False
+    state.logs_visible = False
+    hidden_frame = build_tui_frame_lines(cfg, state, cols=100, rows=24)
+    assert len(hidden_frame) == 24
+    assert "Personal YT Downloader" in hidden_frame[1]
+    assert any("Server logs are hidden" in line for line in hidden_frame)

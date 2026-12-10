@@ -11,11 +11,19 @@ import type {
   JobStatus,
 } from "@yt-downloader/shared";
 
-export const API_BASE = (
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"
-).replace(/\/$/, "");
+const RAW_PUBLIC_API_URL = process.env.NEXT_PUBLIC_API_URL;
+const IS_SAME_ORIGIN_MODE =
+  RAW_PUBLIC_API_URL === "same-origin" ||
+  process.env.NEXT_PUBLIC_STATIC_EXPORT === "1";
+
+export const API_BASE = IS_SAME_ORIGIN_MODE
+  ? ""
+  : (RAW_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
 
 export function getApiBase(): string {
+  if (IS_SAME_ORIGIN_MODE) {
+    return "";
+  }
   if (typeof window === "undefined") {
     return API_BASE;
   }
@@ -165,8 +173,10 @@ async function apiRequest<T>(
     if (error instanceof DOMException && error.name === "AbortError") {
       throw error;
     }
+    const displayBase =
+      apiBase || (typeof window !== "undefined" ? window.location.origin : "");
     throw new ApiError(
-      `Cannot reach the API server at ${apiBase}. Make sure the FastAPI backend is running.`,
+      `Cannot reach the API server${displayBase ? ` at ${displayBase}` : ""}. Make sure the FastAPI backend is running.`,
       0,
       error,
     );

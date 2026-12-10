@@ -24,7 +24,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     uvicorn.run(
         "app.main:app",
         host=settings.api_host,
-        port=settings.api_port,
+        port=settings.effective_api_port,
         reload=not args.no_reload,
     )
 

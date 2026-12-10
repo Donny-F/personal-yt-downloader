@@ -8,9 +8,17 @@ from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
-# Resolve monorepo root .env so `uv run` works from both root and apps/api
+
+def detect_project_root(api_dir: Path) -> Path:
+    """Resolve project root for both monorepo (apps/api) and standalone release (api/) layouts."""
+    if api_dir.name == "api" and api_dir.parent.name == "apps":
+        return api_dir.parent.parent
+    return api_dir.parent
+
+
+# Resolve project root .env so `uv run` works from root, apps/api, or standalone release api/
 API_DIR = Path(__file__).resolve().parent.parent
-REPO_ROOT = API_DIR.parent.parent
+REPO_ROOT = detect_project_root(API_DIR)
 
 
 def resolve_database_url(raw_url: str, base_dir: Path = REPO_ROOT) -> str:
@@ -47,7 +55,9 @@ class Settings(BaseSettings):
     database_url: str = "sqlite+aiosqlite:///./storage/yt_downloader.db"
     api_host: str = "0.0.0.0"
     api_port: int = 8000
+    port: int | None = None
     web_port: int = 3000
+    web_dist_dir: str | None = None
     local_ip: str | None = None
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     cors_origin_regex: str | None = (
@@ -73,6 +83,8 @@ class Settings(BaseSettings):
     ytdlp_cookies_from_browser: str | None = None
 
     @field_validator(
+        "port",
+        "web_dist_dir",
         "local_ip",
         "file_ttl_minutes",
         "file_ttl_hours",
@@ -86,6 +98,19 @@ class Settings(BaseSettings):
         if isinstance(v, str) and not v.strip():
             return None
         return v
+
+    @property
+    def effective_api_port(self) -> int:
+        return self.port if self.port is not None else self.api_port
+
+    @property
+    def resolved_web_dist_dir(self) -> Path | None:
+        if self.web_dist_dir:
+            raw = Path(self.web_dist_dir)
+            candidate = raw if raw.is_absolute() else (REPO_ROOT / raw).resolve()
+            return candidate if (candidate / "index.html").is_file() else None
+        default_dir = (REPO_ROOT / "web").resolve()
+        return default_dir if (default_dir / "index.html").is_file() else None
 
     @property
     def resolved_database_url(self) -> str:
