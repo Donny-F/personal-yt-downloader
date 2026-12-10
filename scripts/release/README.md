@@ -26,7 +26,8 @@ Edit `.env` and restart — **no rebuild is ever needed**:
 - `FILE_TTL_MINUTES=60` / `MAX_CACHE_SIZE_MB=2048` — Media cache retention limits.
 - `YTDLP_COOKIES_FILE` / `YTDLP_COOKIES_FROM_BROWSER` — Optional cookies for age-restricted videos.
 
-## Useful Launcher Flags
+## Useful Launcher Flags & Hotkeys
 
-- Windows: `start.bat -UpdateYtDlp`, `start.bat -NoBrowser`, `start.bat -SetupOnly`
-- macOS / Linux: `./start.sh --update-ytdlp`, `./start.sh --no-browser`, `./start.sh --setup-only`
+- **Hotkeys (sticky terminal UI):** `[O]` Open browser • `[Q]` Toggle Phone QR • `[L]` Hide/Show logs • `[C]` Clear logs • `↑`/`↓`/`PgUp`/`PgDn`/`End` Scroll logs • `Ctrl+C` Stop
+- **Windows:** `start.bat -UpdateYtDlp`, `start.bat -NoBrowser`, `start.bat -HideLogs`, `start.bat -Plain`, `start.bat -SetupOnly`
+- **macOS / Linux:** `./start.sh --update-ytdlp`, `./start.sh --no-browser`, `./start.sh --hide-logs`, `./start.sh --plain`, `./start.sh --setup-only`

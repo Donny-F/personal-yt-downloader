@@ -2262,3 +2262,74 @@ async def test_standalone_static_ui_serving_and_project_root_detection(
         traversal = await ac.get("/%2e%2e/secret.txt")
         assert traversal.status_code == 404
         assert "top-secret" not in traversal.text
+
+
+def test_standalone_sticky_tui_frame_rendering() -> None:
+    from app.cli import (
+        TuiConfig,
+        TuiState,
+        _LogEntry,
+        build_terminal_qr,
+        build_tui_frame_lines,
+        sanitize_log_line,
+        visible_width,
+        wrap_ansi_text,
+    )
+
+    assert sanitize_log_line("old\rINFO:     Ready\n") == "INFO:     Ready"
+    assert visible_width("\x1b[32mINFO:\x1b[0m ok") == 8
+    wrapped = wrap_ansi_text("hello world from uvicorn", 14, "  ", "  ")
+    assert len(wrapped) >= 2
+    assert all(visible_width(line) <= 14 for line in wrapped)
+
+    qr = build_terminal_qr("http://192.168.1.4:8000")
+    assert qr is not None
+    assert len(qr[0]) >= 10
+
+    cfg = TuiConfig(
+        port=8000,
+        local_url="http://localhost:8000",
+        lan_url="http://192.168.1.4:8000",
+        docs_url="http://localhost:8000/docs",
+        standalone_ui=True,
+        ytdlp_version="2026.12.06",
+        ffmpeg_label="system PATH",
+        qr_art=qr,
+    )
+    state = TuiState(
+        status="ready",
+        logs=[_LogEntry(text=f"INFO:     line {i}") for i in range(40)],
+    )
+
+    # Normal log mode: fixed height, pinned header on top, live logs at bottom
+    frame = build_tui_frame_lines(cfg, state, cols=100, rows=28)
+    assert len(frame) == 28
+    assert "Personal YT Downloader" in frame[1]
+    assert "Server: Ready" in frame[1]
+    assert "http://localhost:8000" in frame[3]
+    assert "http://192.168.1.4:8000" in frame[4]
+    assert "line 39" in frame[-1]
+
+    # Scrolling keeps the pinned header intact at row 1 while shifting only log lines
+    state.scroll_offset = 10
+    scrolled = build_tui_frame_lines(cfg, state, cols=100, rows=28)
+    assert len(scrolled) == 28
+    assert "Personal YT Downloader" in scrolled[1]
+    assert "Scrolled (-10)" in scrolled[9]
+    assert "line 29" in scrolled[-1]
+
+    # Toggling Phone QR replaces log pane with centered QR while header stays pinned
+    state.qr_visible = True
+    qr_frame = build_tui_frame_lines(cfg, state, cols=100, rows=30)
+    assert len(qr_frame) == 30
+    assert "Personal YT Downloader" in qr_frame[1]
+    assert "[Q] Back to logs" in qr_frame[7]
+    assert any("Scan with your phone camera" in line for line in qr_frame)
+
+    # Hiding logs shows hidden notice while keeping header pinned
+    state.qr_visible = False
+    state.logs_visible = False
+    hidden_frame = build_tui_frame_lines(cfg, state, cols=100, rows=24)
+    assert len(hidden_frame) == 24
+    assert "Personal YT Downloader" in hidden_frame[1]
+    assert any("Server logs are hidden" in line for line in hidden_frame)

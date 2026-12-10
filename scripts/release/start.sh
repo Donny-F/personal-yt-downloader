@@ -3,6 +3,8 @@ set -euo pipefail
 
 SETUP_ONLY=0
 NO_BROWSER=0
+PLAIN=0
+HIDE_LOGS=0
 UPDATE_YTDLP=0
 SKIP_YTDLP_CHECK=0
 
@@ -11,11 +13,13 @@ print_usage() {
 Personal YT Downloader (Standalone macOS / Linux Launcher)
 
 Usage:
-  ./start.sh [--setup-only] [--no-browser] [--update-ytdlp] [--skip-ytdlp-check] [--help]
+  ./start.sh [--setup-only] [--no-browser] [--plain] [--hide-logs] [--update-ytdlp] [--skip-ytdlp-check] [--help]
 
 Options:
   --setup-only        Install/verify Python runtime and dependencies, then exit.
   --no-browser        Start the server without automatically opening your browser.
+  --plain             Disable the sticky pinned-header TUI and stream plain logs.
+  --hide-logs         Start with server logs hidden (press [L] to toggle).
   --update-ytdlp      Upgrade yt-dlp immediately without prompting.
   --skip-ytdlp-check  Skip checking PyPI for yt-dlp updates on startup.
   -h, --help          Show this help message.
@@ -26,6 +30,8 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --setup-only) SETUP_ONLY=1 ;;
     --no-browser) NO_BROWSER=1 ;;
+    --plain) PLAIN=1 ;;
+    --hide-logs) HIDE_LOGS=1 ;;
     --update-ytdlp) UPDATE_YTDLP=1 ;;
     --skip-ytdlp-check) SKIP_YTDLP_CHECK=1 ;;
     -h|--help) print_usage; exit 0 ;;
@@ -129,6 +135,8 @@ echo ""
 echo "[4/4] Starting Personal YT Downloader..."
 CLI_ARGS=(run --no-sync python -m app.cli --skip-ytdlp-check)
 if [ "$NO_BROWSER" -eq 1 ]; then CLI_ARGS+=(--no-browser); fi
+if [ "$PLAIN" -eq 1 ]; then CLI_ARGS+=(--plain); fi
+if [ "$HIDE_LOGS" -eq 1 ]; then CLI_ARGS+=(--hide-logs); fi
 if [ "$HAS_SYSTEM_FFMPEG" -eq 0 ]; then CLI_ARGS+=(--bundled-ffmpeg); fi
 
 exec bash -c 'cd "$1" && shift && exec uv "$@"' _ "$API_DIR" "${CLI_ARGS[@]}"

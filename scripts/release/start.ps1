@@ -3,6 +3,8 @@ param(
     [switch]$SetupOnly,
     [switch]$NoBrowser,
     [switch]$NoPause,
+    [switch]$Plain,
+    [switch]$HideLogs,
     [switch]$UpdateYtDlp,
     [switch]$SkipYtDlpCheck,
     [switch]$Help
@@ -22,12 +24,14 @@ if ($Help) {
     Write-Host ""
     Write-Host "Personal YT Downloader (Standalone Windows Launcher)" -ForegroundColor Cyan
     Write-Host "Usage:"
-    Write-Host "  start.bat [-SetupOnly] [-NoBrowser] [-NoPause] [-UpdateYtDlp] [-SkipYtDlpCheck] [-Help]"
+    Write-Host "  start.bat [-SetupOnly] [-NoBrowser] [-NoPause] [-Plain] [-HideLogs] [-UpdateYtDlp] [-SkipYtDlpCheck] [-Help]"
     Write-Host ""
     Write-Host "Options:"
     Write-Host "  -SetupOnly       Install/verify Python runtime and dependencies, then exit."
     Write-Host "  -NoBrowser       Start the server without automatically opening your browser."
     Write-Host "  -NoPause         Do not pause on errors."
+    Write-Host "  -Plain           Disable the sticky pinned-header TUI and stream plain logs."
+    Write-Host "  -HideLogs        Start with server logs hidden (press [L] to toggle)."
     Write-Host "  -UpdateYtDlp     Upgrade yt-dlp immediately without prompting."
     Write-Host "  -SkipYtDlpCheck  Skip checking PyPI for yt-dlp updates on startup."
     Write-Host "  -Help            Show this help message."
@@ -189,6 +193,8 @@ Write-Step "[4/4] Starting Personal YT Downloader..."
 
 $cliArgs = @("run", "--no-sync", "python", "-m", "app.cli", "--skip-ytdlp-check")
 if ($NoBrowser) { $cliArgs += "--no-browser" }
+if ($Plain) { $cliArgs += "--plain" }
+if ($HideLogs) { $cliArgs += "--hide-logs" }
 if (-not $hasSystemFfmpeg) { $cliArgs += "--bundled-ffmpeg" }
 
 Push-Location -LiteralPath $apiDir
