@@ -2193,3 +2193,72 @@ async def test_health_exposes_lan_ip_web_port_and_ytdlp_update_status(
         assert body["yt_dlp_update_available"] is True
     finally:
         ytdlp_update_checker.reset()
+
+
+@pytest.mark.asyncio
+async def test_standalone_static_ui_serving_and_project_root_detection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.config import Settings, detect_project_root
+    from app.main import create_app
+
+    # Project root detection works for both monorepo and standalone layouts
+    mono_api = tmp_path / "monorepo" / "apps" / "api"
+    standalone_api = tmp_path / "standalone" / "api"
+    assert detect_project_root(mono_api) == tmp_path / "monorepo"
+    assert detect_project_root(standalone_api) == tmp_path / "standalone"
+
+    # PORT overrides API_PORT cleanly when set
+    cfg_default = Settings(_env_file=None, api_port=8123)
+    assert cfg_default.effective_api_port == 8123
+    cfg_port = Settings(_env_file=None, api_port=8123, port=4567)
+    assert cfg_port.effective_api_port == 4567
+
+    # Create a fake static web export + secret sibling file outside web/
+    (tmp_path / "secret.txt").write_text("top-secret", encoding="utf-8")
+    web_dir = tmp_path / "web"
+    (web_dir / "_next" / "static").mkdir(parents=True)
+    (web_dir / "index.html").write_text("<html><body>YT UI OK</body></html>", encoding="utf-8")
+    (web_dir / "404.html").write_text("<html><body>Custom 404</body></html>", encoding="utf-8")
+    (web_dir / "icon.svg").write_text("<svg></svg>", encoding="utf-8")
+    (web_dir / "_next" / "static" / "app.js").write_text("console.log('ok');", encoding="utf-8")
+
+    monkeypatch.setattr("app.main.settings.port", 4567)
+    standalone_app = create_app(web_dist_dir=web_dir)
+
+    transport = httpx.ASGITransport(app=standalone_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+        root_resp = await ac.get("/")
+        assert root_resp.status_code == 200
+        assert "YT UI OK" in root_resp.text
+        assert root_resp.headers["cache-control"] == "no-cache"
+
+        icon_resp = await ac.get("/icon.svg")
+        assert icon_resp.status_code == 200
+        assert "<svg>" in icon_resp.text
+
+        asset_resp = await ac.get("/_next/static/app.js")
+        assert asset_resp.status_code == 200
+        assert "console.log('ok')" in asset_resp.text
+
+        health_resp = await ac.get("/health")
+        assert health_resp.status_code == 200
+        health_body = health_resp.json()
+        assert health_body["standalone_ui"] is True
+        assert health_body["web_port"] == 4567
+
+        # Unknown /api/* routes must stay JSON 404 (never fall back to HTML)
+        api_404 = await ac.get("/api/v1/does-not-exist")
+        assert api_404.status_code == 404
+        assert api_404.headers["content-type"].startswith("application/json")
+
+        # Unknown UI routes render exported 404.html with 404 status
+        ui_404 = await ac.get("/some-unknown-page")
+        assert ui_404.status_code == 404
+        assert "Custom 404" in ui_404.text
+
+        # Directory traversal outside web/ is blocked
+        traversal = await ac.get("/%2e%2e/secret.txt")
+        assert traversal.status_code == 404
+        assert "top-secret" not in traversal.text

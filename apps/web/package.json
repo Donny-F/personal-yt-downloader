@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "node scripts/dev.mjs dev",
     "build": "next build",
+    "build:static": "node scripts/build-static.mjs",
     "start": "node scripts/dev.mjs start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit"

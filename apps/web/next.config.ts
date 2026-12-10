@@ -132,11 +132,25 @@ const configuredPublicApiUrl = readEnv("NEXT_PUBLIC_API_URL");
 const effectivePublicApiUrl =
   configuredPublicApiUrl || `http://localhost:${configuredApiPort}`;
 
+const isStaticExport =
+  process.env.STATIC_EXPORT === "1" ||
+  process.env.STATIC_EXPORT?.toLowerCase() === "true";
+
 const nextConfig: NextConfig = {
-  allowedDevOrigins,
-  ...(process.env.NEXT_PUBLIC_API_URL?.trim()
-    ? {}
-    : { env: { NEXT_PUBLIC_API_URL: effectivePublicApiUrl } }),
+  ...(isStaticExport
+    ? {
+        output: "export",
+        env: {
+          NEXT_PUBLIC_STATIC_EXPORT: "1",
+          NEXT_PUBLIC_API_URL: "same-origin",
+        },
+      }
+    : {
+        allowedDevOrigins,
+        ...(process.env.NEXT_PUBLIC_API_URL?.trim()
+          ? {}
+          : { env: { NEXT_PUBLIC_API_URL: effectivePublicApiUrl } }),
+      }),
   transpilePackages: ["@yt-downloader/shared"],
   images: {
     unoptimized: true,

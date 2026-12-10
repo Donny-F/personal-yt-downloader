@@ -14,6 +14,7 @@ __pycache__/
 out/
 dist/
 build/
+/release/
 *.tsbuildinfo
 
 # Environment & secrets
