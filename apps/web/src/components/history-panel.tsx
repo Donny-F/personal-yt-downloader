@@ -122,7 +122,7 @@ interface HistoryPanelProps {
   onDownloadBatchZip: (batch: HistoryBatchSummary) => void;
   onRedownloadBatch: (batch: HistoryBatchSummary) => void;
   onRetryJob: (jobId: string) => void;
-  onDeleteJob: (jobId: string) => void;
+  onDeleteJob: (job: JobResponse) => void;
 }
 
 const BATCH_LOAD_MORE_STEP = 25;
@@ -1304,8 +1304,8 @@ export function HistoryPanel({
             <AlertDialogTitle>Remove from download history?</AlertDialogTitle>
             <AlertDialogDescription>
               {pendingDeleteJob
-                ? `"${pendingDeleteJob.title}" will be removed from your history. You can undo this for 15 seconds.`
-                : "This item will be removed from your history. You can undo this for 15 seconds."}
+                ? `"${pendingDeleteJob.title}" will be removed from your history.`
+                : "This item will be removed from your history."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1316,7 +1316,7 @@ export function HistoryPanel({
               onClick={() => {
                 const target = pendingDeleteJob;
                 setPendingDeleteJob(null);
-                if (target) onDeleteJob(target.id);
+                if (target) onDeleteJob(target);
               }}
             >
               Remove

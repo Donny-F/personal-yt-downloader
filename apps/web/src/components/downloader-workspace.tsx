@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { ArrowUpCircle, X } from "lucide-react";
+import { ArrowUpCircle, RotateCcw, X } from "lucide-react";
 import { toast } from "sonner";
 import type {
   BatchResponse,
@@ -1868,7 +1868,8 @@ export function DownloaderWorkspace() {
 
   // Delete job from persistent history (soft-delete with a 15-second undo window)
   const handleDeleteHistoryJob = React.useCallback(
-    async (jobId: string) => {
+    async (job: JobResponse) => {
+      const jobId = job.id;
       setJobBusy(jobId, true);
       try {
         await deleteHistoryItem(jobId);
@@ -1899,29 +1900,41 @@ export function DownloaderWorkspace() {
           setHistoryTotalJobs((prev) => Math.max(0, prev - 1));
         }
 
-        toast.success("Removed from download history", {
+        const undoToastId = toast.success("Removed from download history", {
+          description: job.title,
           duration: 15_000,
-          action: {
-            label: "Undo",
-            onClick: () => {
-              void (async () => {
-                try {
-                  await restoreHistoryItem(jobId);
-                  toast.success("Restored to download history");
-                  announce("Restored item to download history");
-                  triggerHistoryRefresh(false);
-                } catch (restoreError) {
-                  toast.error("Could not restore history item", {
-                    description: getErrorMessage(
-                      restoreError,
-                      "The undo window may have expired.",
-                    ),
-                  });
-                  triggerHistoryRefresh(false);
-                }
-              })();
-            },
-          },
+          action: (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              className="ml-1 shrink-0 gap-1 rounded-full border-status-success/40 bg-status-success/15 px-2.5 text-status-success shadow-xs transition-colors hover:bg-status-success/25 hover:text-status-success"
+              onClick={() => {
+                toast.dismiss(undoToastId);
+                void (async () => {
+                  try {
+                    await restoreHistoryItem(jobId);
+                    toast.info("Restored to download history", {
+                      description: job.title,
+                    });
+                    announce("Restored item to download history");
+                    triggerHistoryRefresh(false);
+                  } catch (restoreError) {
+                    toast.error("Could not restore history item", {
+                      description: getErrorMessage(
+                        restoreError,
+                        "The undo window may have expired.",
+                      ),
+                    });
+                    triggerHistoryRefresh(false);
+                  }
+                })();
+              }}
+            >
+              <RotateCcw aria-hidden="true" className="size-3" />
+              Undo
+            </Button>
+          ),
         });
         announce("Removed item from download history");
         triggerHistoryRefresh(false);
@@ -2226,7 +2239,7 @@ export function DownloaderWorkspace() {
           onDownloadBatchZip={(batch) => void handleDownloadBatchZip(batch)}
           onRedownloadBatch={(batch) => void handleRedownloadBatch(batch)}
           onRetryJob={(id) => void handleRetryJob(id)}
-          onDeleteJob={(id) => void handleDeleteHistoryJob(id)}
+          onDeleteJob={(job) => void handleDeleteHistoryJob(job)}
         />
       </main>
 
