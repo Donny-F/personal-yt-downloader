@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import type {
   BatchResponse,
   DownloadOption,
+  HistoryBatchSummary,
   HistoryEntry,
   HistoryPageSize,
   InfoMode,
@@ -61,6 +62,7 @@ import {
 import {
   formatExpiredReason,
   resolveHistoryDateRange,
+  resolveYouTubePlaylistUrl,
   type HistoryDatePreset,
 } from "@/lib/format";
 import { DownloadQueue } from "@/components/download-queue";
@@ -1364,6 +1366,55 @@ export function DownloaderWorkspace() {
     ],
   );
 
+  const registerCreatedBatch = React.useCallback(
+    (batch: BatchResponse, option: DownloadOption) => {
+      updatePersonalQueue((prev) => addTrackedBatch(prev, batch.id));
+      setBatches((prev) => upsertBatchList(prev, batch));
+
+      const allTerminal =
+        batch.jobs.length > 0 &&
+        batch.jobs.every((j) => isTerminalJobStatus(j.status));
+      if (!isTerminalBatchStatus(batch.status) || !allTerminal) {
+        announcedTerminalRef.current.delete(`batch:${batch.id}`);
+        autoDownloadedRef.current.delete(`batch:${batch.id}`);
+        ensureBatchSubscription(batch.id);
+        toast.info(`Batch queued: ${batch.title}`, {
+          description: `${batch.total_items} videos · ${option.type.toUpperCase()} ${option.quality}`,
+        });
+      } else {
+        const key = `batch:${batch.id}`;
+        announcedTerminalRef.current.add(key);
+        const zipHref = resolveFileUrl(batch.zip_download_url);
+        const shouldAutoSaveZip =
+          autoDownloadRef.current &&
+          batch.zip_ready &&
+          Boolean(zipHref) &&
+          !autoDownloadedRef.current.has(key);
+        if (shouldAutoSaveZip && zipHref) {
+          autoDownloadedRef.current.add(key);
+          updatePersonalQueue((prev) => markBatchDownloaded(prev, batch.id));
+          triggerBrowserDownload(zipHref);
+        }
+        toast.success(`Batch ready: ${batch.title}`, {
+          description: shouldAutoSaveZip
+            ? `${batch.completed_items} cached tracks · Saving ZIP automatically...`
+            : `${batch.completed_items} tracks ready for download.`,
+        });
+      }
+
+      announce(
+        `Queued batch download of ${batch.total_items} videos from ${batch.title}`,
+      );
+      triggerHistoryRefresh(false);
+    },
+    [
+      announce,
+      ensureBatchSubscription,
+      triggerHistoryRefresh,
+      updatePersonalQueue,
+    ],
+  );
+
   // Start playlist batch conversion
   const handleCreateBatch = React.useCallback(
     async (videoIds: string[], option: DownloadOption) => {
@@ -1375,44 +1426,7 @@ export function DownloaderWorkspace() {
           video_ids: videoIds,
           option,
         });
-        updatePersonalQueue((prev) => addTrackedBatch(prev, batch.id));
-        setBatches((prev) => upsertBatchList(prev, batch));
-
-        const allTerminal =
-          batch.jobs.length > 0 &&
-          batch.jobs.every((j) => isTerminalJobStatus(j.status));
-        if (!isTerminalBatchStatus(batch.status) || !allTerminal) {
-          announcedTerminalRef.current.delete(`batch:${batch.id}`);
-          autoDownloadedRef.current.delete(`batch:${batch.id}`);
-          ensureBatchSubscription(batch.id);
-          toast.info(`Batch queued: ${batch.title}`, {
-            description: `${batch.total_items} videos · ${option.type.toUpperCase()} ${option.quality}`,
-          });
-        } else {
-          const key = `batch:${batch.id}`;
-          announcedTerminalRef.current.add(key);
-          const zipHref = resolveFileUrl(batch.zip_download_url);
-          const shouldAutoSaveZip =
-            autoDownloadRef.current &&
-            batch.zip_ready &&
-            Boolean(zipHref) &&
-            !autoDownloadedRef.current.has(key);
-          if (shouldAutoSaveZip && zipHref) {
-            autoDownloadedRef.current.add(key);
-            updatePersonalQueue((prev) => markBatchDownloaded(prev, batch.id));
-            triggerBrowserDownload(zipHref);
-          }
-          toast.success(`Batch ready: ${batch.title}`, {
-            description: shouldAutoSaveZip
-              ? `${batch.completed_items} cached tracks · Saving ZIP automatically...`
-              : `${batch.completed_items} tracks ready for download.`,
-          });
-        }
-
-        announce(
-          `Queued batch download of ${batch.total_items} videos from ${batch.title}`,
-        );
-        triggerHistoryRefresh(false);
+        registerCreatedBatch(batch, option);
       } catch (error) {
         toast.error("Failed to queue playlist batch", {
           description: getErrorMessage(
@@ -1424,13 +1438,41 @@ export function DownloaderWorkspace() {
         setIsSubmittingJob(false);
       }
     },
-    [
-      announce,
-      ensureBatchSubscription,
-      mediaInfo,
-      triggerHistoryRefresh,
-      updatePersonalQueue,
-    ],
+    [mediaInfo, registerCreatedBatch],
+  );
+
+  // Re-queue an entire playlist from its history accordion using the same format/quality
+  const handleRedownloadBatch = React.useCallback(
+    async (batch: HistoryBatchSummary) => {
+      const link = resolveYouTubePlaylistUrl(batch.source_url, batch.playlist_id);
+      if (!link) {
+        toast.error("Cannot re-download playlist", {
+          description: "This history entry does not include a playlist URL.",
+        });
+        return;
+      }
+
+      const option: DownloadOption = {
+        type: batch.media_type,
+        quality: batch.requested_quality,
+      };
+
+      setBatchBusy(batch.id, true);
+      try {
+        const created = await createBatch({ link, option });
+        registerCreatedBatch(created, option);
+      } catch (error) {
+        toast.error("Failed to re-download playlist", {
+          description: getErrorMessage(
+            error,
+            "The backend rejected the batch download request.",
+          ),
+        });
+      } finally {
+        setBatchBusy(batch.id, false);
+      }
+    },
+    [registerCreatedBatch, setBatchBusy],
   );
 
   // Cancel active job
@@ -2157,6 +2199,7 @@ export function DownloaderWorkspace() {
           }}
           onDownloadJob={(job) => void handleDownloadJob(job)}
           onDownloadBatchZip={(batch) => void handleDownloadBatchZip(batch)}
+          onRedownloadBatch={(batch) => void handleRedownloadBatch(batch)}
           onRetryJob={(id) => void handleRetryJob(id)}
           onDeleteJob={(id) => void handleDeleteHistoryJob(id)}
         />

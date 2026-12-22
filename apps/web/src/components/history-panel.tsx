@@ -110,6 +110,7 @@ interface HistoryPanelProps {
   onRefresh: () => void;
   onDownloadJob: (job: JobResponse) => void;
   onDownloadBatchZip: (batch: HistoryBatchSummary) => void;
+  onRedownloadBatch: (batch: HistoryBatchSummary) => void;
   onRetryJob: (jobId: string) => void;
   onDeleteJob: (jobId: string) => void;
 }
@@ -144,6 +145,7 @@ export function HistoryPanel({
   onRefresh,
   onDownloadJob,
   onDownloadBatchZip,
+  onRedownloadBatch,
   onRetryJob,
   onDeleteJob,
 }: HistoryPanelProps) {
@@ -1083,6 +1085,29 @@ export function HistoryPanel({
                                 ZIP
                               </Button>
                             ) : null}
+
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              disabled={isBatchBusy}
+                              onClick={() => onRedownloadBatch(batch)}
+                              aria-label={`Re-download all tracks in ${batch.title}`}
+                              className="gap-1"
+                            >
+                              {isBatchBusy ? (
+                                <Loader2
+                                  aria-hidden="true"
+                                  className="size-3 animate-spin"
+                                />
+                              ) : (
+                                <RotateCcw
+                                  aria-hidden="true"
+                                  className="size-3"
+                                />
+                              )}
+                              Re-download
+                            </Button>
 
                             <Button
                               type="button"
