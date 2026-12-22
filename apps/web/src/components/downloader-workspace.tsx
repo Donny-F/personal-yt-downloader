@@ -29,6 +29,7 @@ import {
   isTerminalBatchStatus,
   isTerminalJobStatus,
   resolveFileUrl,
+  restoreHistoryItem,
   retryFailedBatchJobs,
   retryJob,
   subscribeBatchEvents,
@@ -1865,7 +1866,7 @@ export function DownloaderWorkspace() {
     updatePersonalQueue,
   ]);
 
-  // Delete job from persistent history
+  // Delete job from persistent history (soft-delete with a 15-second undo window)
   const handleDeleteHistoryJob = React.useCallback(
     async (jobId: string) => {
       setJobBusy(jobId, true);
@@ -1897,7 +1898,31 @@ export function DownloaderWorkspace() {
         if (deletionPreview.removedJob) {
           setHistoryTotalJobs((prev) => Math.max(0, prev - 1));
         }
-        toast.success("Removed from download history");
+
+        toast.success("Removed from download history", {
+          duration: 15_000,
+          action: {
+            label: "Undo",
+            onClick: () => {
+              void (async () => {
+                try {
+                  await restoreHistoryItem(jobId);
+                  toast.success("Restored to download history");
+                  announce("Restored item to download history");
+                  triggerHistoryRefresh(false);
+                } catch (restoreError) {
+                  toast.error("Could not restore history item", {
+                    description: getErrorMessage(
+                      restoreError,
+                      "The undo window may have expired.",
+                    ),
+                  });
+                  triggerHistoryRefresh(false);
+                }
+              })();
+            },
+          },
+        });
         announce("Removed item from download history");
         triggerHistoryRefresh(false);
       } catch (error) {

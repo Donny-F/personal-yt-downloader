@@ -239,7 +239,8 @@ Interactive Swagger documentation is available at `http://localhost:8000/docs` w
 | `GET` | `/api/v1/batches/{id}/zip` | Download all completed files in a batch as a `.zip` archive |
 | `GET` | `/api/v1/history` | Group-level paginated, filterable download history (`limit`, `offset`, `batch_preview_limit`, `status`, `media_type`, `q`, `created_after`, `created_before`) where each playlist counts as one entry |
 | `GET` | `/api/v1/history/batches/{id}/jobs` | Paginated, filterable track list inside a playlist history entry (`limit`, `offset`, and matching history filters) |
-| `DELETE` | `/api/v1/history/{id}` | Delete a history entry (and remove its disk file if unreferenced) |
+| `DELETE` | `/api/v1/history/{id}` | Soft-delete a history entry (restorable for 15 seconds; file purged after the undo window if unreferenced) |
+| `POST` | `/api/v1/history/{id}/restore` | Undo a history deletion while the 15-second undo window is still open |
 
 ### Example Request
 

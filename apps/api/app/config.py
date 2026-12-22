@@ -74,6 +74,8 @@ class Settings(BaseSettings):
     # Deprecated fallback for older .env files that still define FILE_TTL_HOURS
     file_ttl_hours: float | None = None
     info_cache_ttl_minutes: int = 30
+    # Grace window during which a deleted history item can be restored before permanent purge.
+    history_undo_window_seconds: int = 15
     cleanup_interval_minutes: int = 5
     max_cache_size_mb: int = 2048
     max_cache_files: int = 200

@@ -241,6 +241,7 @@ async def test_info_playlist_mode(
 async def test_download_lifecycle_cache_hit_file_sse_and_safe_delete(
     client: httpx.AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     monkeypatch.setattr(youtube, "fetch_video_info", lambda _url: _sample_video_info())
 
@@ -305,18 +306,44 @@ async def test_download_lifecycle_cache_hit_file_sse_and_safe_delete(
     assert job2["file_available"] is True
     assert convert_calls == 1
 
-    # Safe deletion: deleting job1 keeps physical file alive for job2
+    # Safe deletion: deleting job1 hides it but keeps physical file alive for job2
     del1 = await client.delete(f"/api/v1/history/{job1['id']}")
     assert del1.status_code == 200
-    assert del1.json() == {"deleted": True, "id": job1["id"]}
+    del1_body = del1.json()
+    assert del1_body["deleted"] is True
+    assert del1_body["id"] == job1["id"]
+    assert del1_body["undo_window_seconds"] == 15
 
     file_resp2 = await client.get(f"/api/v1/jobs/{job2['id']}/file")
     assert file_resp2.status_code == 200
     assert file_resp2.content == b"FAKE-MP3-PAYLOAD"
 
-    # Deleting job2 removes the last reference and deletes the physical file
+    # Deleting job2 soft-deletes the last reference; file is removed after the undo window purges it
     del2 = await client.delete(f"/api/v1/history/{job2['id']}")
     assert del2.status_code == 200
+    assert (await client.get(f"/api/v1/jobs/{job2['id']}")).status_code == 404
+
+    # Both jobs are still restorable inside the undo grace window
+    restored = await client.post(f"/api/v1/history/{job1['id']}/restore")
+    assert restored.status_code == 200
+    assert restored.json() == {"restored": True, "id": job1["id"]}
+    assert (await client.get(f"/api/v1/jobs/{job1['id']}")).status_code == 200
+
+    # Once the undo window elapses, restore is rejected and cleanup purges the soft-deleted row
+    from app.config import settings as app_settings
+
+    monkeypatch.setattr(app_settings, "history_undo_window_seconds", 0)
+    await asyncio.sleep(0.02)
+    late_restore = await client.post(f"/api/v1/history/{job2['id']}/restore")
+    assert late_restore.status_code == 410
+
+    purge_summary = await worker_manager.run_cleanup_once()
+    assert purge_summary["purged_jobs"] >= 1
+    assert (await client.get(f"/api/v1/jobs/{job2['id']}")).status_code == 404
+    assert not (tmp_path / "storage" / "media" / f"{job2['id']}.mp3").exists()
+    # Restored job1 survives cleanup and keeps its file
+    assert (await client.get(f"/api/v1/jobs/{job1['id']}")).status_code == 200
+    assert (tmp_path / "storage" / "media" / f"{job1['id']}.mp3").is_file()
 
 
 @pytest.mark.asyncio

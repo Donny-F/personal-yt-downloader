@@ -237,7 +237,7 @@ async def list_batches(
 ) -> list[BatchResponse]:
     stmt = (
         select(Batch)
-        .options(selectinload(Batch.jobs))
+        .options(selectinload(Batch.jobs.and_(Job.deleted_at.is_(None))))
         .order_by(Batch.created_at.desc())
         .limit(20)
     )
@@ -250,7 +250,11 @@ async def get_batch(
     batch_id: str,
     db: DbSession,
 ) -> BatchResponse:
-    stmt = select(Batch).options(selectinload(Batch.jobs)).where(Batch.id == batch_id)
+    stmt = (
+        select(Batch)
+        .options(selectinload(Batch.jobs.and_(Job.deleted_at.is_(None))))
+        .where(Batch.id == batch_id)
+    )
     batch = (await db.execute(stmt)).scalar_one_or_none()
     if batch is None:
         raise HTTPException(status_code=404, detail="Batch not found.")
@@ -263,7 +267,11 @@ async def stream_batch_events(
     request: Request,
     db: DbSession,
 ) -> StreamingResponse:
-    stmt = select(Batch).options(selectinload(Batch.jobs)).where(Batch.id == batch_id)
+    stmt = (
+        select(Batch)
+        .options(selectinload(Batch.jobs.and_(Job.deleted_at.is_(None))))
+        .where(Batch.id == batch_id)
+    )
     batch = (await db.execute(stmt)).scalar_one_or_none()
     if batch is None:
         raise HTTPException(status_code=404, detail="Batch not found.")
@@ -277,7 +285,9 @@ async def stream_batch_events(
             factory = worker_manager.get_session_factory()
             async with factory() as fresh_session:
                 fresh_stmt = (
-                    select(Batch).options(selectinload(Batch.jobs)).where(Batch.id == batch_id)
+                    select(Batch)
+                    .options(selectinload(Batch.jobs.and_(Job.deleted_at.is_(None))))
+                    .where(Batch.id == batch_id)
                 )
                 fresh_batch = (await fresh_session.execute(fresh_stmt)).scalar_one_or_none()
                 snapshot = (
