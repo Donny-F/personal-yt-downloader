@@ -8,8 +8,9 @@ from sqlalchemy import Select, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.config import settings
 from app.database import get_db
-from app.models import Batch, Job
+from app.models import Batch, Job, utcnow
 from app.schemas import (
     HistoryBatchEntry,
     HistoryBatchJobsResponse,
@@ -22,7 +23,7 @@ from app.schemas import (
     MediaType,
 )
 from app.services.media_cache import ensure_utc
-from app.services.worker import ACTIVE_JOB_STATUSES, safe_delete_file, worker_manager
+from app.services.worker import ACTIVE_JOB_STATUSES, worker_manager
 
 router = APIRouter(prefix="/api/v1", tags=["history"])
 DbSession = Annotated[AsyncSession, Depends(get_db)]
@@ -52,7 +53,8 @@ def _build_history_filters(
             detail="created_after must be earlier than or equal to created_before.",
         )
 
-    filters: list[Any] = []
+    # Soft-deleted jobs are hidden from history (and all batch/group views) until purged.
+    filters: list[Any] = [Job.deleted_at.is_(None)]
     needs_batch_join = False
     if status is not None:
         filters.append(Job.status == status)
@@ -204,12 +206,13 @@ async def get_history(
     if batch_ids:
         batches_stmt = (
             select(Batch)
-            .options(selectinload(Batch.jobs))
+            .options(selectinload(Batch.jobs.and_(Job.deleted_at.is_(None))))
             .where(Batch.id.in_(batch_ids))
         )
         batch_rows = (await db.execute(batches_stmt)).scalars().all()
         for batch in batch_rows:
-            batches_map[batch.id] = HistoryBatchSummary.from_orm_batch(batch, list(batch.jobs))
+            visible_jobs = [j for j in batch.jobs if j.deleted_at is None]
+            batches_map[batch.id] = HistoryBatchSummary.from_orm_batch(batch, visible_jobs)
 
     preview_jobs_by_batch: dict[str, list[JobResponse]] = {}
     if batch_ids and batch_preview_limit > 0:
@@ -288,12 +291,17 @@ async def get_history_batch_jobs(
         created_before=created_before,
     )
 
-    batch_stmt = select(Batch).options(selectinload(Batch.jobs)).where(Batch.id == batch_id)
+    batch_stmt = (
+        select(Batch)
+        .options(selectinload(Batch.jobs.and_(Job.deleted_at.is_(None))))
+        .where(Batch.id == batch_id)
+    )
     batch = (await db.execute(batch_stmt)).scalar_one_or_none()
     if batch is None:
         raise HTTPException(status_code=404, detail="Batch not found.")
 
-    batch_summary = HistoryBatchSummary.from_orm_batch(batch, list(batch.jobs))
+    visible_batch_jobs = [j for j in batch.jobs if j.deleted_at is None]
+    batch_summary = HistoryBatchSummary.from_orm_batch(batch, visible_batch_jobs)
 
     count_stmt = select(func.count(Job.id)).select_from(Job)
     items_stmt = select(Job)
@@ -329,22 +337,57 @@ async def delete_history_item(
     job_id: str,
     db: DbSession,
 ) -> dict[str, object]:
+    """Hide a history item immediately and keep it restorable for the undo grace window."""
     job = await db.get(Job, job_id)
-    if job is None:
+    if job is None or job.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Job not found.")
 
     if job.status in ACTIVE_JOB_STATUSES:
         await worker_manager.cancel_job(db, job)
 
-    file_path = job.file_path
+    now = utcnow()
+    job.deleted_at = now
+    job.updated_at = now
+
     batch_id = job.batch_id
-
-    await db.delete(job)
     await db.commit()
-
-    await safe_delete_file(db, file_path, exclude_job_id=job_id)
 
     if batch_id:
         await worker_manager.sync_batch(db, batch_id, invalidate_zip=True)
 
-    return {"deleted": True, "id": job_id}
+    return {
+        "deleted": True,
+        "id": job_id,
+        "undo_window_seconds": settings.history_undo_window_seconds,
+    }
+
+
+@router.post("/history/{job_id}/restore")
+async def restore_history_item(
+    job_id: str,
+    db: DbSession,
+) -> dict[str, object]:
+    """Restore a soft-deleted history item while it is still within the undo grace window."""
+    job = await db.get(Job, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found or undo window has expired.")
+
+    if job.deleted_at is not None:
+        deleted_at = ensure_utc(job.deleted_at)
+        if deleted_at is not None:
+            elapsed = (utcnow() - deleted_at).total_seconds()
+            if elapsed > settings.history_undo_window_seconds:
+                raise HTTPException(
+                    status_code=410,
+                    detail="The undo window for this item has expired.",
+                )
+        job.deleted_at = None
+        job.updated_at = utcnow()
+        batch_id = job.batch_id
+        await db.commit()
+        await db.refresh(job)
+        worker_manager.publish_job(job)
+        if batch_id:
+            await worker_manager.sync_batch(db, batch_id, invalidate_zip=True)
+
+    return {"restored": True, "id": job_id}

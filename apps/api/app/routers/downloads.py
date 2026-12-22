@@ -139,7 +139,7 @@ async def get_job(
     db: DbSession,
 ) -> JobResponse:
     job = await db.get(Job, job_id)
-    if job is None:
+    if job is None or job.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Job not found.")
     return JobResponse.from_orm_job(job)
 
@@ -151,7 +151,7 @@ async def stream_job_events(
     db: DbSession,
 ) -> StreamingResponse:
     job = await db.get(Job, job_id)
-    if job is None:
+    if job is None or job.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Job not found.")
 
     initial_snapshot = JobResponse.from_orm_job(job).model_dump(mode="json")
@@ -163,7 +163,7 @@ async def stream_job_events(
                 fresh_job = await fresh_session.get(Job, job_id)
                 snapshot = (
                     JobResponse.from_orm_job(fresh_job).model_dump(mode="json")
-                    if fresh_job is not None
+                    if fresh_job is not None and fresh_job.deleted_at is None
                     else initial_snapshot
                 )
 
@@ -201,7 +201,7 @@ async def cancel_job(
     db: DbSession,
 ) -> JobResponse:
     job = await db.get(Job, job_id)
-    if job is None:
+    if job is None or job.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Job not found.")
     if job.status in ("completed", "failed"):
         raise HTTPException(
@@ -218,7 +218,7 @@ async def retry_job(
     db: DbSession,
 ) -> JobResponse:
     job = await db.get(Job, job_id)
-    if job is None:
+    if job is None or job.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Job not found.")
     if job.status in ACTIVE_JOB_STATUSES:
         raise HTTPException(status_code=409, detail="Job is already active.")
@@ -254,7 +254,7 @@ async def download_job_file(
     db: DbSession,
 ) -> TrackedFileResponse:
     job = await db.get(Job, job_id)
-    if job is None:
+    if job is None or job.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Job not found.")
     if job.status != "completed":
         raise HTTPException(status_code=409, detail="File is not ready for download.")

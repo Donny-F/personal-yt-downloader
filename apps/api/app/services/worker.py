@@ -55,6 +55,7 @@ async def find_cached_job(session: AsyncSession, cache_key: str) -> Job | None:
             Job.cache_key == cache_key,
             Job.status == "completed",
             Job.file_path.is_not(None),
+            Job.deleted_at.is_(None),
         )
         .order_by(Job.completed_at.desc(), Job.created_at.desc())
         .limit(10)
@@ -77,6 +78,7 @@ async def find_active_job(session: AsyncSession, cache_key: str) -> Job | None:
         .where(
             Job.cache_key == cache_key,
             Job.status.in_(ACTIVE_JOB_STATUSES),
+            Job.deleted_at.is_(None),
         )
         .order_by(Job.created_at.desc())
         .limit(1)
@@ -90,7 +92,7 @@ async def safe_delete_file(
     *,
     exclude_job_id: str | None = None,
 ) -> bool:
-    """Unlink file_path only when no other non-expired completed job references it."""
+    """Unlink file_path only when no other restorable or non-expired completed job references it."""
     if not file_path:
         return False
     stmt = select(Job).where(Job.file_path == file_path, Job.status == "completed")
@@ -98,7 +100,12 @@ async def safe_delete_file(
         stmt = stmt.where(Job.id != exclude_job_id)
     refs = (await session.execute(stmt)).scalars().all()
     now = utcnow()
+    undo_cutoff = now - timedelta(seconds=settings.history_undo_window_seconds)
     for ref in refs:
+        deleted_at = ensure_utc(ref.deleted_at)
+        if deleted_at is not None and deleted_at <= undo_cutoff:
+            # Soft-deleted rows past the undo window are being purged and no longer protect the file.
+            continue
         expires_at = ensure_utc(ref.expires_at)
         if expires_at is None or expires_at > now:
             return False
@@ -271,7 +278,10 @@ class WorkerManager:
         """Mark leftover queued/active jobs as failed on server startup and sync affected batches."""
         factory = self.get_session_factory()
         async with factory() as session:
-            stmt = select(Job).where(Job.status.in_(ACTIVE_JOB_STATUSES))
+            stmt = select(Job).where(
+                Job.status.in_(ACTIVE_JOB_STATUSES),
+                Job.deleted_at.is_(None),
+            )
             interrupted = (await session.execute(stmt)).scalars().all()
             if not interrupted:
                 return 0
@@ -368,7 +378,11 @@ class WorkerManager:
 
     async def cancel_batch(self, session: AsyncSession, batch: Batch) -> BatchResponse:
         """Cancel all queued/active jobs in a batch atomically and sync batch status."""
-        jobs_stmt = select(Job).where(Job.batch_id == batch.id).order_by(Job.created_at.asc())
+        jobs_stmt = (
+            select(Job)
+            .where(Job.batch_id == batch.id, Job.deleted_at.is_(None))
+            .order_by(Job.created_at.asc())
+        )
         jobs = list((await session.execute(jobs_stmt)).scalars().all())
         active_jobs = [job for job in jobs if job.status in ACTIVE_JOB_STATUSES]
         if not active_jobs:
@@ -400,7 +414,11 @@ class WorkerManager:
 
     async def retry_failed_batch_jobs(self, session: AsyncSession, batch: Batch) -> BatchResponse:
         """Re-queue all failed or cancelled jobs in a batch and sync batch status."""
-        jobs_stmt = select(Job).where(Job.batch_id == batch.id).order_by(Job.created_at.asc())
+        jobs_stmt = (
+            select(Job)
+            .where(Job.batch_id == batch.id, Job.deleted_at.is_(None))
+            .order_by(Job.created_at.asc())
+        )
         jobs = list((await session.execute(jobs_stmt)).scalars().all())
         retryable_jobs = [job for job in jobs if job.status in ("failed", "cancelled")]
         if not retryable_jobs:
@@ -453,7 +471,11 @@ class WorkerManager:
             if batch is None:
                 return None
 
-            jobs_stmt = select(Job).where(Job.batch_id == batch_id).order_by(Job.created_at.asc())
+            jobs_stmt = (
+                select(Job)
+                .where(Job.batch_id == batch_id, Job.deleted_at.is_(None))
+                .order_by(Job.created_at.asc())
+            )
             jobs = list((await session.execute(jobs_stmt)).scalars().all())
 
             total = len(jobs)
@@ -504,7 +526,11 @@ class WorkerManager:
             if batch is None:
                 raise LookupError(f"Batch '{batch_id}' not found.")
 
-            jobs_stmt = select(Job).where(Job.batch_id == batch_id).order_by(Job.created_at.asc())
+            jobs_stmt = (
+                select(Job)
+                .where(Job.batch_id == batch_id, Job.deleted_at.is_(None))
+                .order_by(Job.created_at.asc())
+            )
             jobs = list((await session.execute(jobs_stmt)).scalars().all())
             available_jobs = [j for j in jobs if is_job_file_available(j)]
             if not available_jobs:
@@ -914,7 +940,12 @@ class WorkerManager:
 
         # Group jobs referencing existing physical files so shared cached files are counted once
         job_rows = (
-            await session.execute(select(Job).where(Job.file_path.is_not(None)))
+            await session.execute(
+                select(Job).where(
+                    Job.file_path.is_not(None),
+                    Job.deleted_at.is_(None),
+                )
+            )
         ).scalars().all()
         media_groups: dict[str, dict[str, Any]] = {}
         dirty = False
@@ -1080,8 +1111,30 @@ class WorkerManager:
         deleted_cache = 0
         deleted_files = 0
         deleted_zips = 0
+        purged_jobs = 0
 
         async with self._get_cleanup_lock(), factory() as session:
+            # 0. Permanently purge soft-deleted history items once the undo grace window has passed
+            purge_cutoff = now - timedelta(seconds=settings.history_undo_window_seconds)
+            purge_rows = (
+                await session.execute(
+                    select(Job).where(
+                        Job.deleted_at.is_not(None),
+                        Job.deleted_at <= purge_cutoff,
+                    )
+                )
+            ).scalars().all()
+            purged_batches: set[str] = set()
+            for job in purge_rows:
+                file_path = job.file_path
+                batch_id = job.batch_id
+                await session.delete(job)
+                await session.flush()
+                await safe_delete_file(session, file_path)
+                if batch_id:
+                    purged_batches.add(batch_id)
+                purged_jobs += 1
+
             # 1. Expired media_cache entries
             cache_rows = (await session.execute(select(MediaCache))).scalars().all()
             for row in cache_rows:
@@ -1092,7 +1145,12 @@ class WorkerManager:
 
             # 2. Expired job files (keep DB history rows intact; defer deletion if actively streaming or locked)
             job_rows = (
-                await session.execute(select(Job).where(Job.file_path.is_not(None)))
+                await session.execute(
+                    select(Job).where(
+                        Job.file_path.is_not(None),
+                        Job.deleted_at.is_(None),
+                    )
+                )
             ).scalars().all()
             expired_by_norm: dict[str, list[Job]] = {}
             active_ref_norms: set[str] = set()
@@ -1150,7 +1208,12 @@ class WorkerManager:
                 assert batch.zip_path is not None
                 zip_file = Path(batch.zip_path)
                 jobs = (
-                    await session.execute(select(Job).where(Job.batch_id == batch.id))
+                    await session.execute(
+                        select(Job).where(
+                            Job.batch_id == batch.id,
+                            Job.deleted_at.is_(None),
+                        )
+                    )
                 ).scalars().all()
                 has_available = any(is_job_file_available(j) for j in jobs)
                 updated_at = ensure_utc(batch.updated_at) or now
@@ -1167,6 +1230,9 @@ class WorkerManager:
 
             await session.commit()
 
+            for batch_id in purged_batches:
+                await self.sync_batch(session, batch_id, invalidate_zip=True)
+
             # 4. Enforce max cached file count & max cache size caps
             evicted = await self._enforce_cache_limits_locked(session)
 
@@ -1174,6 +1240,7 @@ class WorkerManager:
             "deleted_cache": deleted_cache,
             "deleted_files": deleted_files,
             "deleted_zips": deleted_zips,
+            "purged_jobs": purged_jobs,
             "evicted_files": evicted["evicted_files"],
             "evicted_zips": evicted["evicted_zips"],
         }

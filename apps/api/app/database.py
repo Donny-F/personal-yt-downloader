@@ -105,6 +105,14 @@ def ensure_schema_columns(connection: Connection) -> None:
         job_columns = {col["name"] for col in inspector.get_columns("jobs")}
         if "expired_reason" not in job_columns:
             connection.execute(text("ALTER TABLE jobs ADD COLUMN expired_reason VARCHAR(32)"))
+        if "deleted_at" not in job_columns:
+            deleted_at_type = (
+                "DATETIME" if connection.dialect.name == "sqlite" else "TIMESTAMP WITH TIME ZONE"
+            )
+            connection.execute(text(f"ALTER TABLE jobs ADD COLUMN deleted_at {deleted_at_type}"))
+        connection.execute(
+            text("CREATE INDEX IF NOT EXISTS ix_jobs_deleted_at ON jobs (deleted_at)")
+        )
     if "batches" in tables:
         batch_columns = {col["name"] for col in inspector.get_columns("batches")}
         if "channel" not in batch_columns:

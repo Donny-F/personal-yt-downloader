@@ -49,6 +49,16 @@ import { useNow } from "@/lib/hooks";
 import { InfoTooltip } from "@/components/info-tooltip";
 import { JobStatusBadge } from "@/components/download-queue";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -112,7 +122,7 @@ interface HistoryPanelProps {
   onDownloadBatchZip: (batch: HistoryBatchSummary) => void;
   onRedownloadBatch: (batch: HistoryBatchSummary) => void;
   onRetryJob: (jobId: string) => void;
-  onDeleteJob: (jobId: string) => void;
+  onDeleteJob: (job: JobResponse) => void;
 }
 
 const BATCH_LOAD_MORE_STEP = 25;
@@ -171,6 +181,8 @@ export function HistoryPanel({
   const [customPopoverOpen, setCustomPopoverOpen] = React.useState(false);
   const [draftFrom, setDraftFrom] = React.useState(customDateFrom);
   const [draftTo, setDraftTo] = React.useState(customDateTo);
+  const [pendingDeleteJob, setPendingDeleteJob] =
+    React.useState<JobResponse | null>(null);
 
   const shouldAutoExpandBatch = (entry: HistoryBatchEntry): boolean => {
     if (searchQuery.trim() && entry.matched_count <= 5) return true;
@@ -530,7 +542,7 @@ export function HistoryPanel({
                   variant="ghost"
                   size="icon-xs"
                   disabled={isBusy}
-                  onClick={() => onDeleteJob(item.id)}
+                  onClick={() => setPendingDeleteJob(item)}
                   aria-label={`Delete ${item.title} from history`}
                   className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                 >
@@ -1280,6 +1292,38 @@ export function HistoryPanel({
           </div>
         ) : null}
       </div>
+
+      <AlertDialog
+        open={pendingDeleteJob !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDeleteJob(null);
+        }}
+      >
+        <AlertDialogContent size="sm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove from download history?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingDeleteJob
+                ? `"${pendingDeleteJob.title}" will be removed from your history.`
+                : "This item will be removed from your history."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel size="sm">Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              size="sm"
+              variant="destructive"
+              onClick={() => {
+                const target = pendingDeleteJob;
+                setPendingDeleteJob(null);
+                if (target) onDeleteJob(target);
+              }}
+            >
+              Remove
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </section>
   );
 }
