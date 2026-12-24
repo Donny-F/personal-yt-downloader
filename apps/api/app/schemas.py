@@ -117,7 +117,11 @@ class BatchDownloadRequest(BaseModel):
         default=None,
         description="Optional subset of playlist video IDs to queue. Omit to queue all entries.",
     )
-    option: DownloadOption
+    option: DownloadOption = Field(description="Default format and quality for selected videos.")
+    video_options: dict[str, DownloadOption] = Field(
+        default_factory=dict,
+        description="Format and quality overrides keyed by selected playlist video ID.",
+    )
 
 
 class JobResponse(BaseModel):
@@ -221,6 +225,7 @@ class BatchResponse(BaseModel):
     channel: str | None = None
     media_type: MediaType
     requested_quality: str
+    has_mixed_options: bool = False
     status: BatchStatus
     total_items: int
     completed_items: int
@@ -238,6 +243,7 @@ class BatchResponse(BaseModel):
 
         assert isinstance(batch, Batch)
         job_responses = [JobResponse.from_orm_job(j) for j in jobs]
+        representative = job_responses[0] if job_responses else batch
         total = max(batch.total_items, len(job_responses))
         completed = sum(1 for j in job_responses if j.status == "completed")
         failed = sum(1 for j in job_responses if j.status in ("failed", "cancelled"))
@@ -257,8 +263,13 @@ class BatchResponse(BaseModel):
             source_url=batch.source_url,
             title=batch.title,
             channel=batch.channel,
-            media_type=batch.media_type,  # type: ignore[arg-type]
-            requested_quality=batch.requested_quality,
+            media_type=representative.media_type,
+            requested_quality=representative.requested_quality,
+            has_mixed_options=any(
+                job.media_type != representative.media_type
+                or job.requested_quality != representative.requested_quality
+                for job in job_responses
+            ),
             status=batch.status,  # type: ignore[arg-type]
             total_items=total,
             completed_items=completed,
@@ -280,6 +291,7 @@ class HistoryBatchSummary(BaseModel):
     channel: str | None = None
     media_type: MediaType
     requested_quality: str
+    has_mixed_options: bool = False
     status: BatchStatus
     total_items: int
     completed_items: int
@@ -299,6 +311,7 @@ class HistoryBatchSummary(BaseModel):
             channel=full.channel,
             media_type=full.media_type,
             requested_quality=full.requested_quality,
+            has_mixed_options=full.has_mixed_options,
             status=full.status,
             total_items=full.total_items,
             completed_items=full.completed_items,
