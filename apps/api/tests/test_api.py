@@ -2574,6 +2574,60 @@ def _history_job(job_id: str, **kwargs: Any) -> Job:
 
 
 @pytest.mark.asyncio
+async def test_manual_history_removal_reuses_media_and_purges_without_ttl_sweep(
+    client: httpx.AsyncClient,
+    db_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(worker.settings, "history_undo_window_seconds", 1)
+    monkeypatch.setattr(youtube, "fetch_video_info", lambda _: _sample_video_info())
+    convert = Mock(side_effect=_successful_download)
+    monkeypatch.setattr(youtube, "download_and_convert", convert)
+    request = {
+        "link": _sample_video_info().url,
+        "option": {"type": "mp3", "quality": "320kbps"},
+    }
+    original = (await client.post("/api/v1/downloads", json=request)).json()
+    done = await _wait_for_job_terminal(client, original["id"])
+    assert done["status"] == "completed"
+    media = tmp_path / "storage" / "media"
+    shared = media / f"{done['id']}.mp3"
+    paths = {name: media / f"{name}.mp3" for name in ("single", "bulk", "undo", "stream")}
+    async with db_session_factory() as session:
+        for name, path in paths.items():
+            path.write_bytes(b"media")
+            session.add(_history_job(name, status="completed", file_path=str(path)))
+        await session.commit()
+
+    next_sweep = worker_manager.next_cleanup_at
+    worker_manager.acquire_active_file(str(paths["stream"]))
+    try:
+        assert (await client.delete("/api/v1/history/single")).status_code == 200
+        selection = {"job_ids": [done["id"], "bulk", "undo", "stream"]}
+        assert (await client.post("/api/v1/history/bulk-delete", json=selection)).status_code == 200
+        assert all(p.exists() for p in paths.values())
+        assert (await client.post("/api/v1/history/undo/restore")).status_code == 200
+        repeat = (await client.post("/api/v1/downloads", json=request)).json()
+        assert repeat["cache_hit"] and repeat["id"] != done["id"]
+        assert convert.call_count == 1
+
+        async with asyncio.timeout(3):
+            while paths["bulk"].exists() or paths["single"].exists():
+                await asyncio.sleep(0.02)
+        assert worker_manager.next_cleanup_at == next_sweep
+        assert paths["undo"].is_file() and paths["stream"].is_file()
+        assert shared.is_file()
+        assert (await client.get(repeat["download_url"])).content == b"downloaded"
+    finally:
+        worker_manager.release_active_file(str(paths["stream"]))
+
+    await worker_manager.run_cleanup_once()
+    assert not paths["stream"].exists()
+    assert paths["undo"].exists() and shared.exists()
+
+
+@pytest.mark.asyncio
 async def test_history_bulk_delete_and_undo(
     client: httpx.AsyncClient,
     db_session_factory: async_sessionmaker[AsyncSession],

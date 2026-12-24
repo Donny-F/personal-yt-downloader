@@ -209,6 +209,7 @@ The root `.env` (and optional `.env.local` overrides) is loaded directly by both
 | `FILE_TTL_MINUTES` | `60` | Minutes before cached media files expire and become eligible for cleanup (supports decimals; legacy `FILE_TTL_HOURS` still accepted as fallback) |
 | `INFO_CACHE_TTL_MINUTES` | `30` | Minutes to cache `/api/v1/info` metadata lookups |
 | `CLEANUP_INTERVAL_MINUTES` | `5` | Interval for background expiration and cache-cap enforcement |
+| `HISTORY_UNDO_WINDOW_SECONDS` | `15` | Time to undo history removal. During this window, repeat downloads can reuse the cached file. Afterwards, unshared files are deleted without waiting for scheduled cleanup. Files still streaming or locked are retried during cleanup. |
 | `MAX_CACHE_SIZE_MB` | `2048` | Maximum disk cache size in MB (`0` disables size limit) |
 | `MAX_CACHE_FILES` | `200` | Maximum cached media files (`0` disables count limit) |
 | `MAX_CONCURRENT_JOBS` | `3` | Maximum concurrent `yt-dlp` / FFmpeg worker tasks |

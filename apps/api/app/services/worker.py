@@ -13,8 +13,9 @@ from itertools import count
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import event, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import Session, SessionTransaction
 
 from app import database
 from app.config import settings
@@ -51,13 +52,14 @@ def is_job_file_available(job: Job) -> bool:
 
 
 async def find_cached_job(session: AsyncSession, cache_key: str) -> Job | None:
+    cutoff = utcnow() - timedelta(seconds=settings.history_undo_window_seconds)
     stmt = (
         select(Job)
         .where(
             Job.cache_key == cache_key,
             Job.status == "completed",
             Job.file_path.is_not(None),
-            Job.deleted_at.is_(None),
+            or_(Job.deleted_at.is_(None), Job.deleted_at > cutoff),
         )
         .order_by(Job.completed_at.desc(), Job.created_at.desc())
         .limit(10)
@@ -69,6 +71,8 @@ async def find_cached_job(session: AsyncSession, cache_key: str) -> Job | None:
         if expires_at is not None and expires_at <= now:
             continue
         if candidate.file_path and Path(candidate.file_path).is_file():
+            # The new job may not commit until the rest of a playlist has been built.
+            worker_manager.hold_cached_file(session, candidate.file_path)
             return candidate
     return None
 
@@ -86,38 +90,6 @@ async def find_active_job(session: AsyncSession, cache_key: str) -> Job | None:
         .limit(1)
     )
     return (await session.execute(stmt)).scalar_one_or_none()
-
-
-async def safe_delete_file(
-    session: AsyncSession,
-    file_path: str | None,
-    *,
-    exclude_job_id: str | None = None,
-) -> bool:
-    """Unlink file_path only when no other restorable or non-expired completed job references it."""
-    if not file_path:
-        return False
-    stmt = select(Job).where(Job.file_path == file_path, Job.status == "completed")
-    if exclude_job_id is not None:
-        stmt = stmt.where(Job.id != exclude_job_id)
-    refs = (await session.execute(stmt)).scalars().all()
-    now = utcnow()
-    undo_cutoff = now - timedelta(seconds=settings.history_undo_window_seconds)
-    for ref in refs:
-        deleted_at = ensure_utc(ref.deleted_at)
-        if deleted_at is not None and deleted_at <= undo_cutoff:
-            # Soft-deleted rows past the undo window are being purged and no longer protect the file.
-            continue
-        expires_at = ensure_utc(ref.expires_at)
-        if expires_at is None or expires_at > now:
-            return False
-    path = Path(file_path)
-    try:
-        path.unlink(missing_ok=True)
-        return True
-    except OSError as exc:
-        logger.warning("Failed to delete file %s: %s", path, exc)
-        return False
 
 
 def _deduplicate_archive_name(filename: str, used_lower: set[str]) -> str:
@@ -194,6 +166,7 @@ class WorkerManager:
         self._workers: list[asyncio.Task[None]] = []
         self._retry_tasks: dict[str, asyncio.Task[None]] = {}
         self._cleanup_task: asyncio.Task[None] | None = None
+        self._history_purges: set[asyncio.Task[None]] = set()
         self._cleanup_lock: asyncio.Lock | None = None
         self._job_generations: dict[str, int] = {}
         self._cancel_events: dict[tuple[str, int], threading.Event] = {}
@@ -215,6 +188,23 @@ class WorkerManager:
             self._active_file_refs.pop(norm, None)
         else:
             self._active_file_refs[norm] = count - 1
+
+    def hold_cached_file(self, session: AsyncSession, path: str) -> None:
+        """Protect cache hits from cleanup until their new references commit or roll back."""
+        if "cached_files" not in session.info:
+            session.info["cached_files"] = set()
+
+            @event.listens_for(session.sync_session, "after_transaction_end")
+            def release(db: Session, transaction: SessionTransaction) -> None:
+                if transaction.parent is None:
+                    for held in db.info["cached_files"]:
+                        self.release_active_file(held)
+                    db.info["cached_files"].clear()
+
+        held = session.info["cached_files"]
+        if path not in held:
+            self.acquire_active_file(path)
+            held.add(path)
 
     def is_file_active(self, file_path: str) -> bool:
         return self._active_file_refs.get(_norm_path(file_path), 0) > 0
@@ -259,7 +249,18 @@ class WorkerManager:
 
         await self.recover_interrupted_jobs()
         self.cleanup_orphaned_tmp_artifacts()
+        # Capture the cutoff before cleanup so a deadline during startup cannot be missed.
+        cutoff = utcnow() - timedelta(seconds=settings.history_undo_window_seconds)
         await self.run_cleanup_once()
+        factory = self.get_session_factory()
+        async with factory() as session:
+            pending = await session.scalars(
+                select(Job.deleted_at).where(Job.deleted_at > cutoff).distinct()
+            )
+            for deleted_at in pending:
+                timestamp = ensure_utc(deleted_at)
+                if timestamp is not None:
+                    self.schedule_history_purge(timestamp)
 
         for idx in range(max(1, settings.max_concurrent_jobs)):
             task = asyncio.create_task(self._worker_loop(idx), name=f"ytdl-worker-{idx}")
@@ -281,6 +282,7 @@ class WorkerManager:
 
         tasks: list[asyncio.Task[None]] = list(self._workers)
         tasks.extend(self._retry_tasks.values())
+        tasks.extend(self._history_purges)
         if self._cleanup_task is not None:
             tasks.append(self._cleanup_task)
 
@@ -968,6 +970,61 @@ class WorkerManager:
             if job.batch_id:
                 await self.sync_batch(session, job.batch_id, invalidate_zip=True)
 
+    def schedule_history_purge(self, deleted_at: datetime) -> None:
+        """One deadline per removal, regardless of how many tracks were selected."""
+        task = asyncio.create_task(self._purge_after_undo(deleted_at), name="history-purge")
+        self._history_purges.add(task)
+        task.add_done_callback(self._history_purges.discard)
+
+    async def _purge_after_undo(self, deleted_at: datetime) -> None:
+        deadline = deleted_at + timedelta(seconds=settings.history_undo_window_seconds)
+        try:
+            while (remaining := (deadline - utcnow()).total_seconds()) > 0:
+                await asyncio.sleep(remaining)
+            factory = self.get_session_factory()
+            async with self._get_cleanup_lock(), factory() as session:
+                await self._purge_history(session, deleted_at)
+                await session.commit()
+        except Exception:
+            logger.exception("History purge failed; periodic cleanup will retry")
+
+    async def _purge_history(self, session: AsyncSession, cutoff: datetime) -> int:
+        # An undone or re-deleted row no longer matches its original deadline.
+        rows = (await session.scalars(
+            select(Job).where(Job.deleted_at <= cutoff).order_by(Job.id).with_for_update()
+        )).all()
+        paths = list({job.file_path for job in rows if job.file_path})
+        deferred: set[str] = set()
+        for start in range(0, len(paths), 900):
+            chunk = paths[start : start + 900]
+            # A cache hit can commit while the reference query is in flight.
+            active = self.active_file_paths()
+            shared = set(await session.scalars(
+                select(Job.file_path).where(
+                    Job.file_path.in_(chunk),
+                    or_(Job.deleted_at.is_(None), Job.deleted_at > cutoff),
+                )
+            ))
+            for path in chunk:
+                if path in shared:
+                    continue
+                if (active and _norm_path(path) in active) or self.is_file_active(path):
+                    deferred.add(path)
+                    continue
+                try:
+                    Path(path).unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.warning("Deferring removal of %s: %s", path, exc)
+                    deferred.add(path)
+
+        # Retain hidden rows for locked/streaming files so scheduled cleanup can retry.
+        purged = 0
+        for job in rows:
+            if job.file_path not in deferred:
+                await session.delete(job)
+                purged += 1
+        return purged
+
     async def _cleanup_loop(self) -> None:
         interval = self.get_cleanup_interval_seconds()
         while self._running:
@@ -1191,29 +1248,11 @@ class WorkerManager:
         deleted_cache = 0
         deleted_files = 0
         deleted_zips = 0
-        purged_jobs = 0
 
         async with self._get_cleanup_lock(), factory() as session:
             # 0. Permanently purge soft-deleted history items once the undo grace window has passed
             purge_cutoff = now - timedelta(seconds=settings.history_undo_window_seconds)
-            purge_rows = (
-                await session.execute(
-                    select(Job).where(
-                        Job.deleted_at.is_not(None),
-                        Job.deleted_at <= purge_cutoff,
-                    )
-                )
-            ).scalars().all()
-            purged_batches: set[str] = set()
-            for job in purge_rows:
-                file_path = job.file_path
-                batch_id = job.batch_id
-                await session.delete(job)
-                await session.flush()
-                await safe_delete_file(session, file_path)
-                if batch_id:
-                    purged_batches.add(batch_id)
-                purged_jobs += 1
+            purged_jobs = await self._purge_history(session, purge_cutoff)
 
             # 1. Expired media_cache entries
             cache_rows = (await session.execute(select(MediaCache))).scalars().all()
@@ -1309,9 +1348,6 @@ class WorkerManager:
                     deleted_zips += 1
 
             await session.commit()
-
-            for batch_id in purged_batches:
-                await self.sync_batch(session, batch_id, invalidate_zip=True)
 
             # 4. Enforce max cached file count & max cache size caps
             evicted = await self._enforce_cache_limits_locked(session)

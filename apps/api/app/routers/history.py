@@ -353,6 +353,7 @@ async def _delete_history(db: DbSession, job_ids: list[str]) -> None:
         job.deleted_at = now
         job.updated_at = now
     await db.commit()
+    worker_manager.schedule_history_purge(now)
     for job in active:
         worker_manager.publish_job(job)
     await _sync_history_batches(db, jobs)
