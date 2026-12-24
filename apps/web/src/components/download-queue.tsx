@@ -80,6 +80,7 @@ interface DownloadQueueProps {
   onRetryFailedBatch: (batchId: string) => void;
   onDownloadJob: (job: JobResponse, batchId?: string | null) => void;
   onDownloadBatchZip: (batch: BatchResponse) => void;
+  onRedownload: (jobs: JobResponse[], playlistUrl?: string) => void;
   onDismissJob: (jobId: string) => void;
   onDismissBatch: (batchId: string) => void;
   onClearFinished: () => void;
@@ -242,6 +243,7 @@ function JobRow({
   onCancel,
   onRetry,
   onDownload,
+  onRedownload,
   onDismiss,
 }: {
   job: JobResponse;
@@ -252,6 +254,7 @@ function JobRow({
   onCancel: (jobId: string) => void;
   onRetry: (jobId: string) => void;
   onDownload: () => void;
+  onRedownload: DownloadQueueProps["onRedownload"];
   onDismiss?: () => void;
 }) {
   const progress = clampProgress(job.progress);
@@ -488,7 +491,21 @@ function JobRow({
         </div>
 
         {/* Row action controls */}
-        <div className="flex shrink-0 items-center gap-1.5 self-end sm:self-center">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5 self-end sm:self-center">
+          {job.status === "completed" ? (
+            <Button
+              type="button"
+              variant="outline"
+              size={compact ? "xs" : "sm"}
+              disabled={isBusy}
+              onClick={() => onRedownload([job])}
+              aria-label={`Re-download ${job.title}`}
+              className="gap-1.5"
+            >
+              <RotateCcw aria-hidden="true" className="size-3.5" />
+              Re-download
+            </Button>
+          ) : null}
           {canDownload ? (
             <Button
               type="button"
@@ -621,6 +638,7 @@ function BatchCard({
   onRetryFailedBatch,
   onDownloadJob,
   onDownloadBatchZip,
+  onRedownload,
   onDismissBatch,
 }: {
   batch: BatchResponse;
@@ -635,6 +653,7 @@ function BatchCard({
   onRetryFailedBatch: () => void;
   onDownloadJob: (job: JobResponse) => void;
   onDownloadBatchZip: () => void;
+  onRedownload: DownloadQueueProps["onRedownload"];
   onDismissBatch: () => void;
 }) {
   const [open, setOpen] = React.useState(
@@ -796,6 +815,21 @@ function BatchCard({
               </Button>
             ) : null}
 
+            {batch.status === "completed" && batch.jobs.length > 0 && playlistHref ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isBatchBusy}
+                onClick={() => onRedownload(batch.jobs, playlistHref)}
+                aria-label={`Re-download playlist ${batch.title}`}
+                className="gap-1.5"
+              >
+                <RotateCcw aria-hidden="true" className="size-3.5" />
+                Re-download
+              </Button>
+            ) : null}
+
             {effectiveZipReady ? (
               <Button
                 type="button"
@@ -813,7 +847,10 @@ function BatchCard({
                 ) : (
                   <Archive aria-hidden="true" className="size-3.5" />
                 )}
-                {isDownloaded ? "ZIP Downloaded" : "Download All as ZIP"}
+                <span className="sm:hidden">{isDownloaded ? "Saved" : "ZIP"}</span>
+                <span className="hidden sm:inline">
+                  {isDownloaded ? "ZIP Downloaded" : "Download All as ZIP"}
+                </span>
               </Button>
             ) : (
               <InfoTooltip
@@ -908,6 +945,7 @@ function BatchCard({
                   onCancel={onCancelJob}
                   onRetry={onRetryJob}
                   onDownload={() => onDownloadJob(job)}
+                  onRedownload={onRedownload}
                 />
               ))}
             </div>
@@ -935,6 +973,7 @@ export function DownloadQueue({
   onRetryFailedBatch,
   onDownloadJob,
   onDownloadBatchZip,
+  onRedownload,
   onDismissJob,
   onDismissBatch,
   onClearFinished,
@@ -1075,6 +1114,7 @@ export function DownloadQueue({
               onRetryFailedBatch={() => onRetryFailedBatch(batch.id)}
               onDownloadJob={(job) => onDownloadJob(job, batch.id)}
               onDownloadBatchZip={() => onDownloadBatchZip(batch)}
+              onRedownload={onRedownload}
               onDismissBatch={() => onDismissBatch(batch.id)}
             />
           ))}
@@ -1092,6 +1132,7 @@ export function DownloadQueue({
                     onCancel={onCancelJob}
                     onRetry={onRetryJob}
                     onDownload={() => onDownloadJob(job, null)}
+                    onRedownload={onRedownload}
                     onDismiss={() => onDismissJob(job.id)}
                   />
                 ))}

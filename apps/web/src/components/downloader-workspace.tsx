@@ -69,6 +69,7 @@ import { DownloadQueue } from "@/components/download-queue";
 import { Header, type HealthState } from "@/components/header";
 import { HistoryPanel } from "@/components/history-panel";
 import { PlaylistPreviewCard } from "@/components/playlist-preview-card";
+import { RedownloadDialog } from "@/components/redownload-dialog";
 import { UrlInspector } from "@/components/url-inspector";
 import { VideoPreviewCard } from "@/components/video-preview-card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -244,6 +245,10 @@ export function DownloaderWorkspace() {
   );
   const [queueJobs, setQueueJobs] = React.useState<JobResponse[]>([]);
   const [batches, setBatches] = React.useState<BatchResponse[]>([]);
+  const [queueReview, setQueueReview] = React.useState<{
+    jobs: JobResponse[];
+    playlistUrl?: string;
+  } | null>(null);
   const [isQueueLoading, setIsQueueLoading] = React.useState(true);
   const [busyJobIds, setBusyJobIds] = React.useState<Set<string>>(
     () => new Set(),
@@ -1375,6 +1380,13 @@ export function DownloaderWorkspace() {
     ],
   );
 
+  const redownloadActions = {
+    onQueueVideo: (request: DownloadRequest) => queueVideo(request, false),
+    onQueuePlaylist: async (request: BatchDownloadRequest) => {
+      registerCreatedBatch(await createBatch(request));
+    },
+  };
+
   // Start playlist batch conversion
   const handleCreateBatch = React.useCallback(
     async (request: BatchDownloadRequest) => {
@@ -2113,10 +2125,20 @@ export function DownloaderWorkspace() {
           onRetryFailedBatch={(id) => void handleRetryFailedBatch(id)}
           onDownloadJob={(job, batchId) => void handleDownloadJob(job, batchId)}
           onDownloadBatchZip={(batch) => void handleDownloadBatchZip(batch)}
+          onRedownload={(jobs, playlistUrl) => setQueueReview({ jobs, playlistUrl })}
           onDismissJob={handleDismissJob}
           onDismissBatch={handleDismissBatch}
           onClearFinished={handleClearFinishedQueue}
         />
+
+        {queueReview ? (
+          <RedownloadDialog
+            {...queueReview}
+            {...redownloadActions}
+            onAccepted={() => triggerHistoryRefresh(false)}
+            onClose={() => setQueueReview(null)}
+          />
+        ) : null}
 
         <HistoryPanel
           entries={historyEntries}
@@ -2151,10 +2173,7 @@ export function DownloaderWorkspace() {
           }}
           onDownloadJob={(job) => void handleDownloadJob(job)}
           onDownloadBatchZip={(batch) => void handleDownloadBatchZip(batch)}
-          onQueueVideo={(request) => queueVideo(request, false)}
-          onQueuePlaylist={async (request) => {
-            registerCreatedBatch(await createBatch(request));
-          }}
+          {...redownloadActions}
           onRetryJob={(id) => void handleRetryJob(id)}
           onDeleteJobs={handleDeleteHistoryJobs}
           isDeletingHistory={isDeletingHistory}
