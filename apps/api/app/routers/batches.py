@@ -10,7 +10,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -31,6 +31,7 @@ from app.services.worker import (
     TERMINAL_JOB_STATUSES,
     build_cache_key,
     find_cached_job,
+    invalidate_cached_files,
     worker_manager,
 )
 from app.services.youtube import (
@@ -88,7 +89,9 @@ async def create_batch(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     try:
-        playlist_info = await get_or_fetch_playlist_info(db, payload.link)
+        playlist_info = await get_or_fetch_playlist_info(
+            db, payload.link, refresh=payload.force_download
+        )
     except InvalidYouTubeUrlError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except YouTubeExtractionError as exc:
@@ -117,6 +120,10 @@ async def create_batch(
             detail="Video options must refer to selected videos in this playlist.",
         )
 
+    if payload.force_download:
+        metadata_keys = [f"video:{entry.video_id}" for entry in entries if not entry.is_live]
+        await db.execute(delete(MediaCache).where(MediaCache.cache_key.in_(metadata_keys)))
+
     batch = Batch(
         playlist_id=playlist_info.playlist_id,
         source_url=playlist_info.url,
@@ -134,6 +141,7 @@ async def create_batch(
 
     now = utcnow()
     to_enqueue: list[tuple[str, bool | None]] = []
+    invalidated_keys: list[str] = []
 
     for position, entry in enumerate(entries):
         option = payload.video_options.get(entry.video_id, payload.option)
@@ -147,6 +155,7 @@ async def create_batch(
             duration=entry.duration,
             media_type=option.type,
             requested_quality=option.quality,
+            force_download=payload.force_download,
             # History and ZIP order by created_at; avoid ties on coarse system clocks.
             created_at=now + timedelta(microseconds=position),
         )
@@ -161,7 +170,7 @@ async def create_batch(
         if option.type == "mp3":
             matched_quality = mp3_matches[option.quality]
             needs_transcode = False
-        else:
+        elif not payload.force_download:
             cached_meta = await db.get(MediaCache, f"video:{entry.video_id}")
             if cached_meta is not None:
                 meta_expires = ensure_utc(cached_meta.expires_at)
@@ -181,7 +190,12 @@ async def create_batch(
             if matched_quality is not None
             else None
         )
-        cached_job = await find_cached_job(db, job.cache_key) if job.cache_key else None
+        cached_job = None
+        if job.cache_key:
+            if payload.force_download:
+                invalidated_keys.append(job.cache_key)
+            else:
+                cached_job = await find_cached_job(db, job.cache_key)
         db.add(job)
         if cached_job is not None and cached_job.file_path and matched_quality is not None:
             cached_path = Path(cached_job.file_path)
@@ -197,6 +211,8 @@ async def create_batch(
             await db.flush()
             to_enqueue.append((job.id, needs_transcode))
 
+    if invalidated_keys:
+        await invalidate_cached_files(db, invalidated_keys)
     await db.commit()
     batch_resp = await worker_manager.sync_batch(db, batch.id)
     assert batch_resp is not None

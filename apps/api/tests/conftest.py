@@ -16,13 +16,19 @@ from app.services.worker import worker_manager
 
 
 @pytest_asyncio.fixture
-async def db_session_factory() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
-    engine = create_async_engine(
-        "sqlite+aiosqlite:///:memory:",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-        future=True,
-    )
+async def db_session_factory(
+    request: pytest.FixtureRequest, tmp_path: Path,
+) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    if getattr(request, "param", None) == "file":
+        # Concurrent reads must not roll back a worker's transaction on a shared connection.
+        engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'jobs.db').as_posix()}")
+    else:
+        engine = create_async_engine(
+            "sqlite+aiosqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+            future=True,
+        )
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 

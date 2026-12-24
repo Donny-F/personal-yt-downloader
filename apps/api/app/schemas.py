@@ -109,10 +109,14 @@ class DownloadOption(BaseModel):
 class DownloadRequest(BaseModel):
     link: str = Field(..., min_length=5, description="YouTube video URL")
     option: DownloadOption
+    force_download: bool = Field(default=False, description="Refresh metadata and fetch a fresh file.")
 
 
 class BatchDownloadRequest(BaseModel):
     link: str = Field(..., min_length=5, description="YouTube playlist URL")
+    force_download: bool = Field(
+        default=False, description="Refresh playlist info and fetch fresh files for selected videos."
+    )
     video_ids: list[str] | None = Field(
         default=None,
         description="Optional subset of playlist video IDs to queue. Omit to queue all entries.",

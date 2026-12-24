@@ -264,6 +264,115 @@ async def test_info_playlist_mode(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("client,db_session_factory", [(1, "file")], indirect=True)
+async def test_force_download_retires_aliases_and_does_not_join_active_job(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    db_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    fetch = Mock(side_effect=lambda _: _sample_video_info())
+    monkeypatch.setattr(youtube, "fetch_video_info", fetch)
+    started = threading.Event()
+    release = threading.Event()
+    versions = iter([b"old", b"fresh", b"newest"])
+
+    def convert(**kwargs: Any) -> Path:
+        data = next(versions)
+        if data == b"fresh":
+            started.set()
+            assert release.wait(5)
+        out: Path = kwargs["output_path"]
+        out.write_bytes(data)
+        return out
+
+    monkeypatch.setattr(youtube, "download_and_convert", convert)
+    payload = {"link": _sample_video_info().url, "option": {"type": "mp3", "quality": "320kbps"}}
+    endpoint = "/api/v1/downloads"
+    original = (await client.post(endpoint, json=payload)).json()
+    old = await _wait_for_job_terminal(client, original["id"])
+    alias = (await client.post(endpoint, json=payload)).json()
+    assert alias["cache_hit"]
+    assert fetch.call_count == 1
+
+    forced = {**payload, "force_download": True}
+    try:
+        fresh = (await client.post(endpoint, json=forced)).json()
+        assert await asyncio.to_thread(started.wait, 3)
+        async with db_session_factory() as session:
+            key = worker.build_cache_key(original["video_id"], "mp3", "320kbps")
+            assert await worker.find_cached_job(session, key) is None
+        for previous in (old, alias):
+            assert (await client.get(previous["download_url"])).content == b"old"
+        newest = (await client.post(endpoint, json=forced)).json()
+        assert newest["id"] != fresh["id"]
+        assert newest["status"] == "queued"
+    finally:
+        release.set()
+
+    for job, expected in [(fresh, b"fresh"), (newest, b"newest")]:
+        done = await _wait_for_job_terminal(client, job["id"])
+        assert not done["cache_hit"]
+        assert (await client.get(done["download_url"])).content == expected
+    reused = (await client.post(endpoint, json=payload)).json()
+    assert reused["cache_hit"]
+    assert (await client.get(reused["download_url"])).content == b"newest"
+    assert fetch.call_count == 3
+    assert (await client.get("/api/v1/history")).json()["total_jobs"] == 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client,db_session_factory", [(1, "file")], indirect=True)
+async def test_force_mixed_batch_refreshes_only_selected_tracks(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    playlist = _sample_playlist_info()
+    first, second = playlist.entries
+    third = first.model_copy(update={
+        "index": 3, "video_id": "vid00000003", "url": "https://youtu.be/vid00000003",
+    })
+    playlist.entries.append(third)
+    playlist.entry_count = 3
+    fetch_playlist = Mock(return_value=playlist)
+    fetch_video = Mock(return_value=_sample_video_info(second.video_id))
+    monkeypatch.setattr(youtube, "fetch_playlist_info", fetch_playlist)
+    monkeypatch.setattr(youtube, "fetch_video_info", fetch_video)
+    converted: list[str] = []
+
+    def convert(**kwargs: Any) -> Path:
+        converted.append(kwargs["video_id"])
+        out: Path = kwargs["output_path"]
+        out.write_bytes(str(len(converted)).encode())
+        return out
+
+    monkeypatch.setattr(youtube, "download_and_convert", convert)
+    payload = {
+        "link": playlist.url,
+        "option": {"type": "mp3", "quality": "128kbps"},
+        "video_options": {second.video_id: {"type": "mp4", "quality": "1080p"}},
+    }
+    endpoint = "/api/v1/batches"
+    original = (await client.post(endpoint, json=payload)).json()
+    before = await _wait_for_batch_terminal(client, original["id"])
+    assert before["completed_items"] == 3
+    forced = await client.post(endpoint, json={
+        **payload, "force_download": True, "video_ids": [first.video_id, second.video_id],
+    })
+    after = await _wait_for_batch_terminal(client, forced.json()["id"])
+    assert after["completed_items"] == 2
+    assert [job["cache_hit"] for job in after["jobs"]] == [False, False]
+    assert converted == [
+        first.video_id, second.video_id, third.video_id, first.video_id, second.video_id,
+    ]
+    reused = (await client.post(endpoint, json=payload)).json()
+    assert [job["cache_hit"] for job in reused["jobs"]] == [True, True, True]
+    assert [(await client.get(job["download_url"])).content for job in reused["jobs"]] == [
+        b"4", b"5", b"3",
+    ]
+    assert fetch_playlist.call_count == fetch_video.call_count == 2
+
+
+@pytest.mark.asyncio
 async def test_download_lifecycle_cache_hit_file_sse_and_safe_delete(
     client: httpx.AsyncClient,
     monkeypatch: pytest.MonkeyPatch,

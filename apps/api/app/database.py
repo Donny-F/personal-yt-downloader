@@ -6,7 +6,7 @@ from typing import Any
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import Column, DateTime, Integer, event, inspect, text
+from sqlalchemy import Boolean, Column, DateTime, Integer, event, false, inspect, text
 from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -100,13 +100,17 @@ async def get_db() -> AsyncIterator[AsyncSession]:
 
 
 def ensure_schema_columns(connection: Connection) -> None:
-    """Backfill additive nullable columns on existing create_all-managed DBs (SQLite & Postgres)."""
+    """Backfill additive columns on existing create_all-managed DBs (SQLite & Postgres)."""
     inspector = inspect(connection)
     tables = set(inspector.get_table_names())
     if "jobs" in tables:
         job_columns = {col["name"] for col in inspector.get_columns("jobs")}
-        if not {"retry_attempt", "retry_at"} <= job_columns:
+        if not {"retry_attempt", "retry_at", "force_download"} <= job_columns:
             operations = Operations(MigrationContext.configure(connection))
+            if "force_download" not in job_columns:
+                operations.add_column(
+                    "jobs", Column("force_download", Boolean(), nullable=False, server_default=false())
+                )
             if "retry_attempt" not in job_columns:
                 operations.add_column("jobs", Column("retry_attempt", Integer()))
             if "retry_at" not in job_columns:

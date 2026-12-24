@@ -92,10 +92,12 @@ export interface InfoRequest {
 export interface DownloadRequest {
   link: string;
   option: DownloadOption;
+  force_download?: boolean;
 }
 
 export interface BatchDownloadRequest {
   link: string;
+  force_download?: boolean;
   video_ids?: string[];
   option: DownloadOption;
   video_options?: Record<string, DownloadOption>;

@@ -24,6 +24,7 @@ from app.services.worker import (
     build_cache_key,
     find_active_job,
     find_cached_job,
+    invalidate_cached_files,
     worker_manager,
 )
 from app.services.youtube import (
@@ -54,7 +55,7 @@ async def create_download(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     try:
-        video_info = await get_or_fetch_video_info(db, payload.link)
+        video_info = await get_or_fetch_video_info(db, payload.link, refresh=payload.force_download)
     except InvalidYouTubeUrlError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except LivestreamNotSupportedError as exc:
@@ -74,7 +75,11 @@ async def create_download(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     cache_key = build_cache_key(video_info.video_id, payload.option.type, matched_quality)
-    cached_job = await find_cached_job(db, cache_key)
+    if payload.force_download:
+        await invalidate_cached_files(db, [cache_key])
+        cached_job = None
+    else:
+        cached_job = await find_cached_job(db, cache_key)
 
     if cached_job is not None and cached_job.file_path:
         now = utcnow()
@@ -107,9 +112,10 @@ async def create_download(
         await db.refresh(job)
         return JobResponse.from_orm_job(job)
 
-    active_job = await find_active_job(db, cache_key)
-    if active_job is not None:
-        return JobResponse.from_orm_job(active_job)
+    if not payload.force_download:
+        active_job = await find_active_job(db, cache_key)
+        if active_job is not None:
+            return JobResponse.from_orm_job(active_job)
 
     job = Job(
         video_id=video_info.video_id,
@@ -122,6 +128,7 @@ async def create_download(
         requested_quality=payload.option.quality,
         matched_quality=matched_quality,
         cache_key=cache_key,
+        force_download=payload.force_download,
         status="queued",
         stage="queued",
         progress=0.0,

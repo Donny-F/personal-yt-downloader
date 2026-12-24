@@ -259,6 +259,14 @@ curl -X POST http://localhost:8000/api/v1/downloads \
   }'
 ```
 
+### Force download
+
+Set `"force_download": true` on `POST /api/v1/downloads` or `POST /api/v1/batches`
+to refresh metadata and download fresh copies instead of reusing cached or active
+downloads. Only selected videos and their matching output formats and qualities are
+invalidated. Previous files remain available through History until normal cleanup;
+ongoing transfers are not interrupted. Omit the flag for normal cache reuse.
+
 ### Mixed playlist downloads
 
 `POST /api/v1/batches` uses `option` as the default. Set `video_options` to override

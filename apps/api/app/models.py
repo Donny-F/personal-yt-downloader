@@ -15,6 +15,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    false,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -110,6 +111,7 @@ class Job(Base):
     file_name: Mapped[str | None] = mapped_column(String(512), nullable=True)
     file_size: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     cache_hit: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    force_download: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
 
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     expired_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)

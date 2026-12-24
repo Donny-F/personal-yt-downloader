@@ -51,6 +51,15 @@ def is_job_file_available(job: Job) -> bool:
     return Path(job.file_path).is_file()
 
 
+async def invalidate_cached_files(session: AsyncSession, cache_keys: list[str]) -> None:
+    """Retire every matching cache alias without unlinking History or in-flight files."""
+    await session.execute(
+        update(Job)
+        .where(Job.cache_key.in_(cache_keys), Job.status == "completed")
+        .values(cache_key=None)
+    )
+
+
 async def find_cached_job(session: AsyncSession, cache_key: str) -> Job | None:
     cutoff = utcnow() - timedelta(seconds=settings.history_undo_window_seconds)
     stmt = (
@@ -704,7 +713,9 @@ class WorkerManager:
                     if job.matched_quality and needs_transcode_hint is not None:
                         matched_quality = job.matched_quality
                     else:
-                        video_info = await get_or_fetch_video_info(session, job.source_url)
+                        video_info = await get_or_fetch_video_info(
+                            session, job.source_url, refresh=job.force_download
+                        )
                         if not job.title or job.title == "Fetching video...":
                             job.title = video_info.title
                         if not job.thumbnail:
@@ -726,11 +737,13 @@ class WorkerManager:
                     return
 
                 cache_key = build_cache_key(job.video_id, job.media_type, matched_quality)
+                # Playlist MP4 targets are resolved here, after fetching fresh native formats.
+                if job.force_download and job.cache_key != cache_key:
+                    await invalidate_cached_files(session, [cache_key])
                 job.matched_quality = matched_quality
                 job.cache_key = cache_key
 
-                # Check for reusable completed cached file before hitting YouTube
-                cached = await find_cached_job(session, cache_key)
+                cached = None if job.force_download else await find_cached_job(session, cache_key)
                 if not self._is_current_run(job_id, run_id) or cancel_event.is_set():
                     return
                 if cached is not None and cached.file_path:
