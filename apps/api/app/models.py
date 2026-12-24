@@ -103,6 +103,8 @@ class Job(Base):
     progress: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     speed_bps: Mapped[float | None] = mapped_column(Float, nullable=True)
     eta_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    retry_attempt: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     file_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     file_name: Mapped[str | None] = mapped_column(String(512), nullable=True)

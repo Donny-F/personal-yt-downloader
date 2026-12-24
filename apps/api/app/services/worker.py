@@ -9,10 +9,11 @@ import time
 import zipfile
 from collections import Counter
 from datetime import datetime, timedelta
+from itertools import count
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import database
@@ -22,6 +23,7 @@ from app.schemas import BatchResponse, JobResponse
 from app.services import youtube
 from app.services.events import event_broker
 from app.services.media_cache import ensure_utc, get_or_fetch_video_info
+from app.services.retries import RETRY_DELAYS, explain_failure
 from app.services.youtube import (
     JobCancelledError,
     build_download_filename,
@@ -156,14 +158,41 @@ def _norm_path(path_str: str) -> str:
     return os.path.normcase(str(Path(path_str).resolve()))
 
 
+class _JobQueue:
+    """FIFO within each priority, with backpressure only on new submissions."""
+
+    def __init__(self, capacity: int) -> None:
+        self._items: asyncio.PriorityQueue[tuple[int, int, str, int]] = asyncio.PriorityQueue()
+        self._slots = asyncio.BoundedSemaphore(capacity)
+        self._sequence = count()
+
+    async def put(self, job_id: str, run_id: int) -> None:
+        await self._slots.acquire()
+        self._items.put_nowait((1, next(self._sequence), job_id, run_id))
+
+    def put_retry(self, job_id: str, run_id: int) -> None:
+        # Already admitted jobs must not wait behind a full playlist to enter the queue.
+        self._items.put_nowait((0, next(self._sequence), job_id, run_id))
+
+    async def get(self) -> tuple[str, int]:
+        priority, _, job_id, run_id = await self._items.get()
+        if priority == 1:
+            self._slots.release()
+        return job_id, run_id
+
+    def task_done(self) -> None:
+        self._items.task_done()
+
+
 class WorkerManager:
     """Manages bounded job queue, worker pool, live cancellation, batch sync, ZIPs, and TTL/size cleanup."""
 
     def __init__(self) -> None:
         self._session_factory: async_sessionmaker[AsyncSession] | None = None
-        self._queue: asyncio.Queue[tuple[str, int]] | None = None
+        self._queue: _JobQueue | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._workers: list[asyncio.Task[None]] = []
+        self._retry_tasks: dict[str, asyncio.Task[None]] = {}
         self._cleanup_task: asyncio.Task[None] | None = None
         self._cleanup_lock: asyncio.Lock | None = None
         self._job_generations: dict[str, int] = {}
@@ -225,7 +254,7 @@ class WorkerManager:
         self.ensure_storage_dirs()
         self._loop = asyncio.get_running_loop()
         queue_capacity = max(settings.max_concurrent_jobs * 100, 200)
-        self._queue = asyncio.Queue(maxsize=queue_capacity)
+        self._queue = _JobQueue(queue_capacity)
         self._running = True
 
         await self.recover_interrupted_jobs()
@@ -251,6 +280,7 @@ class WorkerManager:
             event.set()
 
         tasks: list[asyncio.Task[None]] = list(self._workers)
+        tasks.extend(self._retry_tasks.values())
         if self._cleanup_task is not None:
             tasks.append(self._cleanup_task)
 
@@ -261,6 +291,7 @@ class WorkerManager:
             await asyncio.gather(*tasks, return_exceptions=True)
 
         self._workers.clear()
+        self._retry_tasks.clear()
         self._cleanup_task = None
         self._cleanup_lock = None
         self._next_cleanup_at = None
@@ -294,6 +325,7 @@ class WorkerManager:
                 job.speed_bps = None
                 job.eta_seconds = None
                 job.error_message = "Job interrupted by server restart. Please retry."
+                job.retry_at = None
                 job.updated_at = now
                 if job.batch_id:
                     affected_batches.add(job.batch_id)
@@ -349,10 +381,16 @@ class WorkerManager:
         self._cancel_events[(job_id, run_id)] = threading.Event()
         if needs_transcode is not None:
             self._transcode_hints[(job_id, run_id)] = needs_transcode
-        await self._queue.put((job_id, run_id))
+        await self._queue.put(job_id, run_id)
+
+    def _cancel_retry(self, job_id: str) -> None:
+        task = self._retry_tasks.pop(job_id, None)
+        if task is not None:
+            task.cancel()
 
     async def cancel_job(self, session: AsyncSession, job: Job) -> Job:
         """Signal live cancellation for a queued or running job and persist cancelled state."""
+        self._cancel_retry(job.id)
         for (jid, _rid), event in list(self._cancel_events.items()):
             if jid == job.id:
                 event.set()
@@ -362,6 +400,7 @@ class WorkerManager:
         self._job_generations[job.id] = next_gen
 
         if job.status in ACTIVE_JOB_STATUSES:
+            job.retry_at = None
             job.status = "cancelled"
             job.stage = "cancelled"
             job.speed_bps = None
@@ -395,6 +434,8 @@ class WorkerManager:
 
         now = utcnow()
         for job in active_jobs:
+            self._cancel_retry(job.id)
+            job.retry_at = None
             self._job_generations[job.id] = self._job_generations.get(job.id, 0) + 1
             job.status = "cancelled"
             job.stage = "cancelled"
@@ -426,6 +467,8 @@ class WorkerManager:
 
         now = utcnow()
         for job in retryable_jobs:
+            job.retry_attempt = None
+            job.retry_at = None
             job.status = "queued"
             job.stage = "queued"
             job.progress = 0.0
@@ -585,6 +628,64 @@ class WorkerManager:
                 self._transcode_hints.pop((job_id, run_id), None)
                 self._queue.task_done()
 
+    async def _requeue_at(self, job_id: str, run_id: int, deadline: datetime) -> None:
+        # The countdown never occupies a worker.
+        try:
+            await asyncio.sleep(max(0, (deadline - utcnow()).total_seconds()))
+            if self._running and self._is_current_run(job_id, run_id):
+                assert self._queue is not None
+                self._queue.put_retry(job_id, run_id)
+        finally:
+            if self._retry_tasks.get(job_id) is asyncio.current_task():
+                self._retry_tasks.pop(job_id)
+
+    async def _handle_failure(
+        self, session: AsyncSession, job: Job, run_id: int, error: Exception
+    ) -> None:
+        job_id = job.id
+        if not self._is_current_run(job_id, run_id):
+            return
+        attempt = job.retry_attempt or 0
+        now = utcnow()
+        deadline = None
+        failure = explain_failure(
+            str(error), download=isinstance(error, youtube.YouTubeExtractionError)
+        )
+        if (
+            attempt < len(RETRY_DELAYS)
+            and not isinstance(error, youtube.ConversionError)
+            and (failure.retryable or isinstance(error, (TimeoutError, ConnectionError)))
+        ):
+            deadline = now + timedelta(seconds=RETRY_DELAYS[attempt])
+
+        # A concurrent cancel must win even if this session read the job before it.
+        await session.execute(
+            update(Job)
+            .where(Job.id == job_id, Job.status.in_(ACTIVE_JOB_STATUSES))
+            .values(
+                status="queued" if deadline else "failed",
+                stage="retrying" if deadline else "failed",
+                retry_attempt=attempt + 1 if deadline else None,
+                retry_at=deadline,
+                progress=0.0 if deadline else job.progress,
+                speed_bps=None,
+                eta_seconds=None,
+                error_message=failure.message,
+                updated_at=now,
+            )
+        )
+        await session.commit()
+        await session.refresh(job)
+        if not self._is_current_run(job_id, run_id):
+            return
+        if deadline and job.stage == "retrying":
+            self._retry_tasks[job_id] = asyncio.create_task(
+                self._requeue_at(job_id, run_id, deadline), name=f"retry-{job_id}"
+            )
+        self.publish_job(job)
+        if job.batch_id:
+            await self.sync_batch(session, job.batch_id)
+
     async def _process_job(self, job_id: str, run_id: int) -> None:
         factory = self.get_session_factory()
         cancel_event = self._cancel_events.setdefault((job_id, run_id), threading.Event())
@@ -668,6 +769,7 @@ class WorkerManager:
                         await self.sync_batch(session, job.batch_id, invalidate_zip=True)
                     return
 
+                job.retry_at = None
                 job.status = "downloading"
                 job.stage = "downloading"
                 job.progress = 0.0
@@ -700,17 +802,7 @@ class WorkerManager:
             except Exception as exc:  # noqa: BLE001
                 if not self._is_current_run(job_id, run_id) or cancel_event.is_set():
                     return
-                job.status = "failed"
-                job.stage = "failed"
-                job.speed_bps = None
-                job.eta_seconds = None
-                job.error_message = str(exc)
-                job.updated_at = utcnow()
-                await session.commit()
-                await session.refresh(job)
-                self.publish_job(job)
-                if job.batch_id:
-                    await self.sync_batch(session, job.batch_id)
+                await self._handle_failure(session, job, run_id, exc)
                 return
 
         output_path = settings.media_dir / f"{job_id}.{media_type}"
@@ -785,7 +877,7 @@ class WorkerManager:
                     logger.debug("Progress update skipped for job %s: %s", job_id, exc)
 
         pump_task = asyncio.create_task(_progress_pump(), name=f"progress-pump-{job_id}")
-        final_error: str | None = None
+        final_error: Exception | None = None
         was_cancelled = False
         produced_path: Path | None = None
 
@@ -813,7 +905,7 @@ class WorkerManager:
             if cancel_event.is_set():
                 was_cancelled = True
             else:
-                final_error = str(exc)
+                final_error = exc
         finally:
             pump_done.set()
             progress_signal.set()
@@ -850,17 +942,9 @@ class WorkerManager:
                 return
 
             if final_error is not None or produced_path is None or not produced_path.is_file():
-                job.status = "failed"
-                job.stage = "failed"
-                job.speed_bps = None
-                job.eta_seconds = None
-                job.error_message = final_error or "Output file was not generated."
-                job.updated_at = now
-                await session.commit()
-                await session.refresh(job)
-                self.publish_job(job)
-                if job.batch_id:
-                    await self.sync_batch(session, job.batch_id)
+                await self._handle_failure(
+                    session, job, run_id, final_error or RuntimeError("Output file was not generated.")
+                )
                 return
 
             job.file_path = str(produced_path)

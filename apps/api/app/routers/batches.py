@@ -25,6 +25,7 @@ from app.schemas import (
 from app.services.events import event_broker
 from app.services.file_stream import TrackedFileResponse
 from app.services.media_cache import ensure_utc, get_or_fetch_playlist_info
+from app.services.retries import explain_failure
 from app.services.worker import (
     TERMINAL_JOB_STATUSES,
     build_cache_key,
@@ -90,7 +91,7 @@ async def create_batch(
     except InvalidYouTubeUrlError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except YouTubeExtractionError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=502, detail=explain_failure(str(exc)).message) from exc
 
     entries = playlist_info.entries
     if payload.video_ids is not None:

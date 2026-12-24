@@ -39,6 +39,7 @@ import {
   formatQualityDisplay,
   formatRemainingTtl,
   formatStageLabel,
+  parseIsoTimestampMs,
   resolveYouTubePlaylistUrl,
   resolveYouTubeVideoUrl,
 } from "@/lib/format";
@@ -201,6 +202,37 @@ function BatchStatusBadge({ status }: { status: BatchStatus }) {
   }
 }
 
+function RetryCountdown({
+  deadline,
+  attempt,
+  limit,
+}: {
+  deadline: number;
+  attempt: number;
+  limit: number;
+}) {
+  const [now, setNow] = React.useState(Date.now);
+  const seconds = Math.ceil((deadline - now) / 1000);
+
+  React.useEffect(() => {
+    const remaining = deadline - now;
+    if (remaining <= 0) return;
+    const nextTick = now + (remaining % 1000 || 1000);
+    const timer = window.setTimeout(
+      () => setNow(Date.now()),
+      Math.max(1, nextTick - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [deadline, now]);
+
+  return (
+    <span role="timer" className="tabular-nums">
+      {seconds > 0 ? `Retrying in ${seconds}s` : "Waiting for a download slot"}{" "}
+      ({attempt}/{limit})
+    </span>
+  );
+}
+
 function JobRow({
   job,
   nowMs,
@@ -246,8 +278,21 @@ function JobRow({
   const expiredReasonText = isExpiredCompleted
     ? formatExpiredReason(job.expired_reason, Boolean(ttl?.expired))
     : null;
+  const retryDeadline =
+    job.status === "queued" && job.stage === "retrying"
+      ? parseIsoTimestampMs(job.retry_at)
+      : null;
   const stageText =
-    expiredReasonText ?? formatStageLabel(job.stage, job.status);
+    retryDeadline != null && job.retry_attempt != null ? (
+      <RetryCountdown
+        key={retryDeadline}
+        deadline={retryDeadline}
+        attempt={job.retry_attempt}
+        limit={job.retry_limit}
+      />
+    ) : (
+      expiredReasonText ?? formatStageLabel(job.stage, job.status)
+    );
 
   return (
     <div
@@ -547,10 +592,12 @@ function JobRow({
           </div>
         </div>
 
-        {job.status === "failed" && job.error_message ? (
+        {(job.status === "failed" || retryDeadline != null) && job.error_message ? (
           <p
-            role="alert"
-            className="flex items-start gap-1.5 text-xs text-destructive"
+            role={job.status === "failed" ? "alert" : "status"}
+            className={`flex items-start gap-1.5 text-xs ${
+              job.status === "failed" ? "text-destructive" : "text-muted-foreground"
+            }`}
           >
             <AlertCircle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
             <span>{job.error_message}</span>

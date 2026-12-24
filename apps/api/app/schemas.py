@@ -6,6 +6,8 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field
 
+from app.services.retries import RETRY_DELAYS, explain_failure
+
 
 def _ensure_utc_datetime(value: datetime) -> datetime:
     """Attach UTC to naive datetimes (e.g. SQLite reads) and normalize aware ones to UTC."""
@@ -135,6 +137,9 @@ class JobResponse(BaseModel):
     progress: float
     speed_bps: float | None = None
     eta_seconds: int | None = None
+    retry_attempt: int | None = None
+    retry_at: UtcDatetime | None = None
+    retry_limit: int = len(RETRY_DELAYS)
     file_name: str | None = None
     file_size: int | None = None
     download_url: str | None = None
@@ -158,6 +163,12 @@ class JobResponse(BaseModel):
         not_expired = expires is None or expires > now
         file_available = job.status == "completed" and file_exists and not_expired
         download_url = f"/api/v1/jobs/{job.id}/file" if file_available else None
+        # Older history entries contain yt-dlp diagnostics rather than display text.
+        error_message = job.error_message
+        if error_message and error_message.startswith(
+            ("Download failed:", "Failed to fetch video info:", "ERROR:")
+        ):
+            error_message = explain_failure(error_message).message
 
         expired_reason: ExpiredReason | None = None
         if job.status == "completed" and not file_available:
@@ -183,6 +194,8 @@ class JobResponse(BaseModel):
             matched_quality=job.matched_quality,
             status=job.status,  # type: ignore[arg-type]
             stage=job.stage,
+            retry_attempt=job.retry_attempt if job.stage == "retrying" else None,
+            retry_at=job.retry_at if job.stage == "retrying" else None,
             progress=round(float(job.progress or 0.0), 1),
             speed_bps=job.speed_bps,
             eta_seconds=job.eta_seconds,
@@ -191,7 +204,7 @@ class JobResponse(BaseModel):
             download_url=download_url,
             file_available=file_available,
             cache_hit=job.cache_hit,
-            error_message=job.error_message,
+            error_message=error_message,
             expired_reason=expired_reason,
             expires_at=expires,
             created_at=job.created_at,
