@@ -133,12 +133,15 @@ export function RedownloadDialog({
           <AlertDialogTitle>
             Re-download {count} {count === 1 ? "video" : "videos"}
           </AlertDialogTitle>
-          <AlertDialogDescription className="text-xs">
-            {playlistUrl
-              ? "Queue these tracks together in one ZIP."
-              : "Queue each video separately."}{" "}
-            Review the original settings or change them below.
-          </AlertDialogDescription>
+          {playlistUrl ? (
+            <AlertDialogDescription className="text-xs">
+              Download these tracks together in one ZIP file.
+            </AlertDialogDescription>
+          ) : (
+            <AlertDialogDescription className="sr-only">
+              Choose a format and quality for each video.
+            </AlertDialogDescription>
+          )}
           <AlertDialogCancel
             variant="ghost"
             size="icon-sm"
@@ -269,8 +272,8 @@ export function RedownloadDialog({
             <div className="space-y-1">
               <Label htmlFor={forceId}>Force download</Label>
               <p className="text-xs text-muted-foreground">
-                Clear matching cache entries and fetch fresh copies from
-                YouTube. History stays intact.
+                Download again from YouTube instead of using saved copies.
+                Your download history stays the same.
               </p>
             </div>
           </div>
