@@ -319,6 +319,7 @@ class HistoryBatchEntry(BaseModel):
     kind: Literal["batch"] = "batch"
     batch: HistoryBatchSummary
     matched_count: int
+    matched_job_ids: list[str]
     jobs: list[JobResponse] = Field(default_factory=list)
     has_more_jobs: bool = False
     created_at: UtcDatetime
@@ -333,6 +334,15 @@ class HistoryResponse(BaseModel):
     total: int
     total_jobs: int
     batches: dict[str, HistoryBatchSummary] = Field(default_factory=dict)
+
+
+class HistoryBulkRequest(BaseModel):
+    job_ids: list[Annotated[str, Field(min_length=1, max_length=32)]] = Field(min_length=1)
+
+
+class HistoryBulkResponse(BaseModel):
+    job_ids: list[str]
+    undo_window_seconds: int
 
 
 class HistoryBatchJobsResponse(BaseModel):

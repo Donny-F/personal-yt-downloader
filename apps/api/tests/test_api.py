@@ -2482,6 +2482,7 @@ async def test_history_group_level_pagination_and_batch_tracks(
     assert batch_entry["kind"] == "batch"
     assert batch_entry["batch"]["id"] == "batchlarge001"
     assert batch_entry["matched_count"] == 22
+    assert batch_entry["matched_job_ids"] == [f"batchtrk{i:04d}" for i in range(1, 23)]
     assert batch_entry["has_more_jobs"] is True
     assert len(batch_entry["jobs"]) == 10
     # Tracks inside a playlist preserve ascending playlist order
@@ -2525,6 +2526,7 @@ async def test_history_group_level_pagination_and_batch_tracks(
     assert search_body["total_jobs"] == 1
     assert search_body["entries"][0]["kind"] == "batch"
     assert search_body["entries"][0]["matched_count"] == 1
+    assert search_body["entries"][0]["matched_job_ids"] == ["batchtrk0018"]
     assert search_body["entries"][0]["has_more_jobs"] is False
     assert [j["id"] for j in search_body["entries"][0]["jobs"]] == ["batchtrk0018"]
 
@@ -2540,6 +2542,13 @@ async def test_history_group_level_pagination_and_batch_tracks(
         "batchtrk0019",
     ]
 
+    no_preview = await client.get(
+        "/api/v1/history", params={"status": "failed", "batch_preview_limit": 0}
+    )
+    failed_entry = no_preview.json()["entries"][0]
+    assert failed_entry["jobs"] == []
+    assert failed_entry["matched_job_ids"] == ["batchtrk0005", "batchtrk0019"]
+
     # Batch jobs endpoint respects the same filters and 404s for unknown batch IDs
     batch_failed = await client.get(
         "/api/v1/history/batches/batchlarge001/jobs",
@@ -2551,6 +2560,97 @@ async def test_history_group_level_pagination_and_batch_tracks(
 
     missing_batch = await client.get("/api/v1/history/batches/doesnotexist/jobs")
     assert missing_batch.status_code == 404
+
+
+def _history_job(job_id: str, **kwargs: Any) -> Job:
+    return Job(
+        id=job_id,
+        video_id=job_id,
+        source_url=f"https://www.youtube.com/watch?v={job_id}",
+        media_type="mp3",
+        requested_quality="320kbps",
+        **kwargs,
+    )
+
+
+@pytest.mark.asyncio
+async def test_history_bulk_delete_and_undo(
+    client: httpx.AsyncClient,
+    db_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    batch = Batch(
+        id="playlist",
+        source_url="https://www.youtube.com/playlist?list=playlist",
+        title="Playlist",
+        media_type="mp3",
+        requested_quality="320kbps",
+        total_items=3,
+    )
+    async with db_session_factory() as session:
+        session.add_all([
+            batch,
+            _history_job("single"),
+            _history_job("a", batch_id=batch.id, status="failed", stage="failed"),
+            _history_job("b", batch_id=batch.id, status="failed", stage="failed"),
+            _history_job("keep", batch_id=batch.id, status="completed", stage="completed"),
+        ])
+        await session.commit()
+
+    history = await client.get("/api/v1/history", params={"status": "failed", "batch_preview_limit": 1})
+    entry = history.json()["entries"][0]
+    assert len(entry["jobs"]) == 1
+    selection = {"job_ids": ["single", *entry["matched_job_ids"]]}
+    expected = {"job_ids": ["single", "a", "b"], "undo_window_seconds": 15}
+    deleted = await client.post("/api/v1/history/bulk-delete", json=selection)
+    assert deleted.status_code == 200
+    assert deleted.json() == expected
+    remaining = (await client.get("/api/v1/history")).json()
+    assert remaining["total_jobs"] == 1
+    assert remaining["entries"][0]["matched_job_ids"] == ["keep"]
+    assert remaining["batches"]["playlist"]["total_items"] == 1
+    async with db_session_factory() as session:
+        jobs = [await session.get(Job, job_id) for job_id in selection["job_ids"]]
+        assert jobs[0].deleted_at is not None
+        assert all(job.deleted_at == jobs[0].deleted_at for job in jobs)
+
+    restored = await client.post("/api/v1/history/bulk-restore", json=selection)
+    assert restored.status_code == 200
+    assert restored.json() == expected
+    visible = (await client.get("/api/v1/history")).json()
+    assert visible["total_jobs"] == 4
+    assert visible["batches"]["playlist"]["total_items"] == 3
+    assert (await client.get("/api/v1/jobs/single")).json()["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_history_bulk_rejects_invalid_selection_before_mutation(
+    client: httpx.AsyncClient,
+    db_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with db_session_factory() as session:
+        session.add_all([
+            _history_job("active"),
+            _history_job("deleted", deleted_at=utcnow(), status="cancelled"),
+            _history_job("expired", deleted_at=utcnow() - timedelta(days=1), status="cancelled"),
+        ])
+        await session.commit()
+
+    for ids, status in [
+        ([], 422),
+        (["active", "active"], 422),
+        (["active", "missing"], 404),
+        (["active", "deleted"], 404),
+    ]:
+        response = await client.post("/api/v1/history/bulk-delete", json={"job_ids": ids})
+        assert response.status_code == status
+    assert (await client.get("/api/v1/jobs/active")).json()["status"] == "queued"
+
+    for stale, status in [("missing", 404), ("active", 409), ("expired", 410)]:
+        response = await client.post(
+            "/api/v1/history/bulk-restore", json={"job_ids": ["deleted", stale]}
+        )
+        assert response.status_code == status
+        assert (await client.get("/api/v1/jobs/deleted")).status_code == 404
 
 
 @pytest.mark.asyncio

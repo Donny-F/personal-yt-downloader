@@ -180,6 +180,7 @@ export interface HistoryBatchEntry {
   kind: "batch";
   batch: HistoryBatchSummary;
   matched_count: number;
+  matched_job_ids: string[];
   jobs: JobResponse[];
   has_more_jobs: boolean;
   created_at: string;

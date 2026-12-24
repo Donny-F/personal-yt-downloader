@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import Select, case, func, or_, select
+from sqlalchemy import Select, and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -15,6 +15,8 @@ from app.schemas import (
     HistoryBatchEntry,
     HistoryBatchJobsResponse,
     HistoryBatchSummary,
+    HistoryBulkRequest,
+    HistoryBulkResponse,
     HistoryEntry,
     HistoryResponse,
     HistorySingleEntry,
@@ -128,32 +130,18 @@ def build_grouped_history_queries(
     return totals_stmt, page_stmt
 
 
-def build_batch_preview_jobs_query(
+def build_history_batch_jobs_query(
     batch_ids: list[str],
     filters: list[Any],
     *,
     needs_batch_join: bool,
-    preview_limit: int,
 ) -> Select[Any]:
-    """Fetch up to `preview_limit` matching jobs per batch in playlist track order."""
-    rn = (
-        func.row_number()
-        .over(
-            partition_by=Job.batch_id,
-            order_by=(Job.created_at.asc(), Job.id.asc()),
-        )
-        .label("rn")
-    )
-    ranked_stmt = select(Job.id.label("job_id"), rn).select_from(Job)
+    """Summaries need every visible track; only matching tracks enter the selection."""
+    stmt = select(Job, and_(*filters).label("matched"))
     if needs_batch_join:
-        ranked_stmt = ranked_stmt.outerjoin(Batch, Job.batch_id == Batch.id)
-    ranked_stmt = ranked_stmt.where(Job.batch_id.in_(batch_ids), *filters)
-    ranked_subq = ranked_stmt.subquery("ranked_batch_jobs")
-
+        stmt = stmt.outerjoin(Batch, Job.batch_id == Batch.id)
     return (
-        select(Job)
-        .join(ranked_subq, Job.id == ranked_subq.c.job_id)
-        .where(ranked_subq.c.rn <= preview_limit)
+        stmt.where(Job.batch_id.in_(batch_ids), Job.deleted_at.is_(None))
         .order_by(Job.batch_id.asc(), Job.created_at.asc(), Job.id.asc())
     )
 
@@ -203,30 +191,23 @@ async def get_history(
         single_jobs_by_id = {job.id: job for job in single_rows}
 
     batches_map: dict[str, HistoryBatchSummary] = {}
+    matched_ids: dict[str, list[str]] = {bid: [] for bid in batch_ids}
+    previews: dict[str, list[JobResponse]] = {bid: [] for bid in batch_ids}
     if batch_ids:
-        batches_stmt = (
-            select(Batch)
-            .options(selectinload(Batch.jobs.and_(Job.deleted_at.is_(None))))
-            .where(Batch.id.in_(batch_ids))
+        batches = await db.scalars(select(Batch).where(Batch.id.in_(batch_ids)))
+        visible_jobs: dict[str, list[Job]] = {bid: [] for bid in batch_ids}
+        jobs_stmt = build_history_batch_jobs_query(
+            batch_ids, filters, needs_batch_join=needs_batch_join
         )
-        batch_rows = (await db.execute(batches_stmt)).scalars().all()
-        for batch in batch_rows:
-            visible_jobs = [j for j in batch.jobs if j.deleted_at is None]
-            batches_map[batch.id] = HistoryBatchSummary.from_orm_batch(batch, visible_jobs)
-
-    preview_jobs_by_batch: dict[str, list[JobResponse]] = {}
-    if batch_ids and batch_preview_limit > 0:
-        preview_stmt = build_batch_preview_jobs_query(
-            batch_ids,
-            filters,
-            needs_batch_join=needs_batch_join,
-            preview_limit=batch_preview_limit,
-        )
-        preview_rows = (await db.execute(preview_stmt)).scalars().all()
-        for job in preview_rows:
-            if job.batch_id is None:
-                continue
-            preview_jobs_by_batch.setdefault(job.batch_id, []).append(JobResponse.from_orm_job(job))
+        for job, matched in await db.execute(jobs_stmt):
+            visible_jobs[job.batch_id].append(job)
+            if matched:
+                matched_ids[job.batch_id].append(job.id)
+                preview = previews[job.batch_id]
+                if len(preview) < batch_preview_limit:
+                    preview.append(JobResponse.from_orm_job(job))
+        for batch in batches:
+            batches_map[batch.id] = HistoryBatchSummary.from_orm_batch(batch, visible_jobs[batch.id])
 
     entries: list[HistoryEntry] = []
     flattened_items: list[JobResponse] = []
@@ -236,15 +217,16 @@ async def get_history(
             batch_summary = batches_map.get(row.batch_id)
             if batch_summary is None:
                 continue
-            batch_jobs = preview_jobs_by_batch.get(row.batch_id, [])
-            matched = int(row.matched_count)
+            batch_jobs = previews[row.batch_id]
+            job_ids = matched_ids[row.batch_id]
             entry_ts = _coerce_utc_datetime(row.sort_ts) or batch_summary.created_at
             entries.append(
                 HistoryBatchEntry(
                     batch=batch_summary,
-                    matched_count=matched,
+                    matched_count=len(job_ids),
+                    matched_job_ids=job_ids,
                     jobs=batch_jobs,
-                    has_more_jobs=len(batch_jobs) < matched,
+                    has_more_jobs=len(batch_jobs) < len(job_ids),
                     created_at=entry_ts,
                 )
             )
@@ -332,29 +314,91 @@ async def get_history_batch_jobs(
     )
 
 
-@router.delete("/history/{job_id}")
-async def delete_history_item(
-    job_id: str,
-    db: DbSession,
-) -> dict[str, object]:
-    """Hide a history item immediately and keep it restorable for the undo grace window."""
-    job = await db.get(Job, job_id)
-    if job is None or job.deleted_at is not None:
-        raise HTTPException(status_code=404, detail="Job not found.")
+async def _load_selection(db: DbSession, job_ids: list[str], *, restore: bool) -> list[Job]:
+    if len(set(job_ids)) != len(job_ids):
+        raise HTTPException(status_code=422, detail="Select each job only once.")
 
-    if job.status in ACTIVE_JOB_STATUSES:
-        await worker_manager.cancel_job(db, job)
+    # Lock in consistent order and stay below database bind parameter limits.
+    ordered_ids = sorted(job_ids)
+    jobs: list[Job] = []
+    for start in range(0, len(ordered_ids), 900):
+        stmt = (
+            select(Job)
+            .where(Job.id.in_(ordered_ids[start : start + 900]))
+            .order_by(Job.id)
+            .with_for_update()
+        )
+        jobs.extend(await db.scalars(stmt))
+    if len(jobs) != len(job_ids):
+        detail = "Job not found or undo window has expired." if restore else "Job not found."
+        raise HTTPException(status_code=404, detail=detail)
+    return jobs
 
-    now = utcnow()
-    job.deleted_at = now
-    job.updated_at = now
 
-    batch_id = job.batch_id
-    await db.commit()
-
-    if batch_id:
+async def _sync_history_batches(db: DbSession, jobs: list[Job]) -> None:
+    for batch_id in {job.batch_id for job in jobs if job.batch_id}:
         await worker_manager.sync_batch(db, batch_id, invalidate_zip=True)
 
+
+async def _delete_history(db: DbSession, job_ids: list[str]) -> None:
+    jobs = await _load_selection(db, job_ids, restore=False)
+    if any(job.deleted_at is not None for job in jobs):
+        raise HTTPException(status_code=404, detail="Job not found.")
+
+    now = utcnow()
+    active = [job for job in jobs if job.status in ACTIVE_JOB_STATUSES]
+    if active:
+        worker_manager.stage_cancellations(active, now)
+    for job in jobs:
+        job.deleted_at = now
+        job.updated_at = now
+    await db.commit()
+    for job in active:
+        worker_manager.publish_job(job)
+    await _sync_history_batches(db, jobs)
+
+
+async def _restore_history(db: DbSession, job_ids: list[str], *, bulk: bool) -> None:
+    jobs = await _load_selection(db, job_ids, restore=True)
+    now = utcnow()
+    for job in jobs:
+        deleted_at = ensure_utc(job.deleted_at)
+        if deleted_at is None:
+            if not bulk:
+                return  # Single-item restore is idempotent.
+            raise HTTPException(status_code=409, detail="A selected job is already visible.")
+        if (now - deleted_at).total_seconds() > settings.history_undo_window_seconds:
+            raise HTTPException(status_code=410, detail="The undo window for this item has expired.")
+
+    for job in jobs:
+        job.deleted_at = None
+        job.updated_at = now
+    await db.commit()
+    for job in jobs:
+        worker_manager.publish_job(job)
+    await _sync_history_batches(db, jobs)
+
+
+@router.post("/history/bulk-delete")
+async def bulk_delete_history(body: HistoryBulkRequest, db: DbSession) -> HistoryBulkResponse:
+    await _delete_history(db, body.job_ids)
+    return HistoryBulkResponse(
+        job_ids=body.job_ids, undo_window_seconds=settings.history_undo_window_seconds
+    )
+
+
+@router.post("/history/bulk-restore")
+async def bulk_restore_history(body: HistoryBulkRequest, db: DbSession) -> HistoryBulkResponse:
+    await _restore_history(db, body.job_ids, bulk=True)
+    return HistoryBulkResponse(
+        job_ids=body.job_ids, undo_window_seconds=settings.history_undo_window_seconds
+    )
+
+
+@router.delete("/history/{job_id}")
+async def delete_history_item(job_id: str, db: DbSession) -> dict[str, object]:
+    """Hide a history item immediately and keep it restorable for the undo grace window."""
+    await _delete_history(db, [job_id])
     return {
         "deleted": True,
         "id": job_id,
@@ -363,31 +407,7 @@ async def delete_history_item(
 
 
 @router.post("/history/{job_id}/restore")
-async def restore_history_item(
-    job_id: str,
-    db: DbSession,
-) -> dict[str, object]:
+async def restore_history_item(job_id: str, db: DbSession) -> dict[str, object]:
     """Restore a soft-deleted history item while it is still within the undo grace window."""
-    job = await db.get(Job, job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Job not found or undo window has expired.")
-
-    if job.deleted_at is not None:
-        deleted_at = ensure_utc(job.deleted_at)
-        if deleted_at is not None:
-            elapsed = (utcnow() - deleted_at).total_seconds()
-            if elapsed > settings.history_undo_window_seconds:
-                raise HTTPException(
-                    status_code=410,
-                    detail="The undo window for this item has expired.",
-                )
-        job.deleted_at = None
-        job.updated_at = utcnow()
-        batch_id = job.batch_id
-        await db.commit()
-        await db.refresh(job)
-        worker_manager.publish_job(job)
-        if batch_id:
-            await worker_manager.sync_batch(db, batch_id, invalidate_zip=True)
-
+    await _restore_history(db, [job_id], bulk=False)
     return {"restored": True, "id": job_id}

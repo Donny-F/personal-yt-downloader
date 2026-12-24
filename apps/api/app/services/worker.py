@@ -388,25 +388,29 @@ class WorkerManager:
         if task is not None:
             task.cancel()
 
-    async def cancel_job(self, session: AsyncSession, job: Job) -> Job:
-        """Signal live cancellation for a queued or running job and persist cancelled state."""
-        self._cancel_retry(job.id)
-        for (jid, _rid), event in list(self._cancel_events.items()):
-            if jid == job.id:
+    def stage_cancellations(self, jobs: list[Job], now: datetime) -> None:
+        """Stop active runs; the caller commits, publishes and syncs affected batches."""
+        active_ids = {job.id for job in jobs}
+        for (jid, _rid), event in self._cancel_events.items():
+            if jid in active_ids:
                 event.set()
 
-        # Advance generation so any unwinding previous run cannot overwrite future retries
-        next_gen = self._job_generations.get(job.id, 0) + 1
-        self._job_generations[job.id] = next_gen
-
-        if job.status in ACTIVE_JOB_STATUSES:
+        for job in jobs:
+            self._cancel_retry(job.id)
+            # Prevent an unwinding run from overwriting a later retry.
+            self._job_generations[job.id] = self._job_generations.get(job.id, 0) + 1
             job.retry_at = None
             job.status = "cancelled"
             job.stage = "cancelled"
             job.speed_bps = None
             job.eta_seconds = None
             job.error_message = None
-            job.updated_at = utcnow()
+            job.updated_at = now
+
+    async def cancel_job(self, session: AsyncSession, job: Job) -> Job:
+        """Signal live cancellation for a queued or running job and persist cancelled state."""
+        if job.status in ACTIVE_JOB_STATUSES:
+            self.stage_cancellations([job], utcnow())
             await session.commit()
             await session.refresh(job)
             self.publish_job(job)
@@ -427,23 +431,7 @@ class WorkerManager:
         if not active_jobs:
             raise ValueError("No active jobs to cancel in this batch.")
 
-        active_ids = {job.id for job in active_jobs}
-        for (jid, _rid), event in list(self._cancel_events.items()):
-            if jid in active_ids:
-                event.set()
-
-        now = utcnow()
-        for job in active_jobs:
-            self._cancel_retry(job.id)
-            job.retry_at = None
-            self._job_generations[job.id] = self._job_generations.get(job.id, 0) + 1
-            job.status = "cancelled"
-            job.stage = "cancelled"
-            job.speed_bps = None
-            job.eta_seconds = None
-            job.error_message = None
-            job.updated_at = now
-
+        self.stage_cancellations(active_jobs, utcnow())
         await session.commit()
         for job in active_jobs:
             await session.refresh(job)
@@ -769,20 +757,28 @@ class WorkerManager:
                         await self.sync_batch(session, job.batch_id, invalidate_zip=True)
                     return
 
-                job.retry_at = None
-                job.status = "downloading"
-                job.stage = "downloading"
-                job.progress = 0.0
-                job.speed_bps = None
-                job.eta_seconds = None
-                job.error_message = None
-                job.updated_at = utcnow()
+                # A cancellation can commit while this worker waits for the write lock.
+                # Never overwrite it, even briefly, while a batch is being summarized.
+                started = await session.execute(
+                    update(Job)
+                    .where(Job.id == job_id, Job.status == "queued", Job.deleted_at.is_(None))
+                    .values(
+                        retry_at=None,
+                        status="downloading",
+                        stage="downloading",
+                        progress=0.0,
+                        speed_bps=None,
+                        eta_seconds=None,
+                        error_message=None,
+                        updated_at=utcnow(),
+                    )
+                    .execution_options(synchronize_session=False)
+                )
+                if not started.rowcount or not self._is_current_run(job_id, run_id) or cancel_event.is_set():
+                    await session.rollback()
+                    return
                 await session.commit()
                 if not self._is_current_run(job_id, run_id) or cancel_event.is_set():
-                    job.status = "cancelled"
-                    job.stage = "cancelled"
-                    job.updated_at = utcnow()
-                    await session.commit()
                     return
                 await session.refresh(job)
                 self.publish_job(job)

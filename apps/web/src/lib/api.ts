@@ -442,33 +442,13 @@ export async function getHistoryBatchJobs(
   );
 }
 
-export const HISTORY_UNDO_WINDOW_MS = 15_000;
-
-export interface DeleteHistoryItemResponse {
-  deleted: boolean;
-  id: string;
-  undo_window_seconds?: number;
-}
-
-export async function deleteHistoryItem(
-  jobId: string,
-): Promise<DeleteHistoryItemResponse> {
-  return apiRequest<DeleteHistoryItemResponse>(
-    `/api/v1/history/${encodeURIComponent(jobId)}`,
-    {
-      method: "DELETE",
-    },
-  );
-}
-
-export async function restoreHistoryItem(
-  jobId: string,
-): Promise<{ restored: boolean; id: string }> {
-  return apiRequest<{ restored: boolean; id: string }>(
-    `/api/v1/history/${encodeURIComponent(jobId)}/restore`,
-    {
-      method: "POST",
-    },
+export function updateHistoryItems(
+  action: "bulk-delete" | "bulk-restore",
+  jobIds: string[],
+) {
+  return apiRequest<{ job_ids: string[]; undo_window_seconds: number }>(
+    `/api/v1/history/${action}`,
+    { method: "POST", body: JSON.stringify({ job_ids: jobIds }) },
   );
 }
 
