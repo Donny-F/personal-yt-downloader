@@ -803,6 +803,7 @@ async def test_batch_download_zip_and_history_filters(
 
     done_batch = await _wait_for_batch_terminal(client, batch_id)
     assert done_batch["status"] == "completed"
+    assert done_batch["has_mixed_options"] is False
     assert done_batch["completed_items"] == 2
     assert done_batch["zip_ready"] is True
     assert done_batch["zip_download_url"] == f"/api/v1/batches/{batch_id}/zip"
@@ -855,6 +856,87 @@ async def test_batch_download_zip_and_history_filters(
     assert h_batch_paged.json()["total"] == 2
     assert len(h_batch_paged.json()["items"]) == 1
     assert h_batch_paged.json()["has_more"] is False
+
+
+@pytest.mark.asyncio
+async def test_mixed_playlist_preserves_order_quality_history_and_cache(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    playlist = _sample_playlist_info()
+    first, second = playlist.entries
+    monkeypatch.setattr(youtube, "fetch_playlist_info", lambda _: playlist)
+    monkeypatch.setattr(youtube, "fetch_video_info", lambda _: _sample_video_info(second.video_id))
+
+    def convert(**kwargs: Any) -> Path:
+        out: Path = kwargs["output_path"]
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(f"{kwargs['video_id']}:{kwargs['media_type']}:{kwargs['matched_quality']}")
+        return out
+
+    monkeypatch.setattr(youtube, "download_and_convert", convert)
+    payload = {
+        "link": playlist.url,
+        "video_ids": [second.video_id, first.video_id, second.video_id],
+        "option": {"type": "mp3", "quality": "320kbps"},
+        "video_options": {second.video_id: {"type": "mp4", "quality": "2160p"}},
+    }
+    created = await client.post("/api/v1/batches", json=payload)
+    assert created.status_code == 200
+    batch = await _wait_for_batch_terminal(client, created.json()["id"])
+    assert batch["has_mixed_options"] is True
+    assert batch["progress"] == 100
+    assert [job["progress"] for job in batch["jobs"]] == [100, 100]
+    assert [job["video_id"] for job in batch["jobs"]] == [first.video_id, second.video_id]
+    archive = await client.get(batch["zip_download_url"])
+    with zipfile.ZipFile(io.BytesIO(archive.content)) as zf:
+        assert zf.namelist() == ["Same Title [320kbps].mp3", "Same Title [1080p].mp4"]
+        assert [zf.read(name) for name in zf.namelist()] == [
+            b"vid00000001:mp3:320kbps",
+            b"vid00000002:mp4:1080p",
+        ]
+
+    history = await client.get("/api/v1/history", params={"media_type": "mp4"})
+    entry = history.json()["entries"][0]
+    assert entry["batch"]["has_mixed_options"] is True
+    assert entry["matched_count"] == 1
+    video = entry["jobs"][0]
+    assert video["video_id"] == second.video_id
+    assert video["requested_quality"] == "2160p"
+    assert video["matched_quality"] == "1080p"
+
+    reused = await client.post("/api/v1/batches", json=payload)
+    assert reused.json()["zip_ready"] is True
+    assert [job["cache_hit"] for job in reused.json()["jobs"]] == [True, True]
+
+    payload["video_options"] = {second.video_id: {"type": "mp3", "quality": "128kbps"}}
+    changed = await client.post("/api/v1/batches", json=payload)
+    assert changed.json()["progress"] == 50
+    done = await _wait_for_batch_terminal(client, changed.json()["id"])
+    assert done["has_mixed_options"] is True
+    assert [job["cache_hit"] for job in done["jobs"]] == [True, False]
+    assert [job["matched_quality"] for job in done["jobs"]] == ["320kbps", "128kbps"]
+
+
+@pytest.mark.asyncio
+async def test_batch_rejects_invalid_overrides_without_partial_jobs(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    playlist = _sample_playlist_info()
+    monkeypatch.setattr(youtube, "fetch_playlist_info", lambda _: playlist)
+    for video_id, quality in [("vid00000001", "invalid"), ("vid00000002", "720p")]:
+        response = await client.post(
+            "/api/v1/batches",
+            json={
+                "link": playlist.url,
+                "video_ids": ["vid00000001"],
+                "option": {"type": "mp3", "quality": "320kbps"},
+                "video_options": {video_id: {"type": "mp4", "quality": quality}},
+            },
+        )
+        assert response.status_code == 400
+    assert (await client.get("/api/v1/batches")).json() == []
 
 
 @pytest.mark.asyncio

@@ -98,6 +98,7 @@ export interface BatchDownloadRequest {
   link: string;
   video_ids?: string[];
   option: DownloadOption;
+  video_options?: Record<string, DownloadOption>;
 }
 
 export interface JobResponse {
@@ -141,6 +142,7 @@ export interface BatchResponse {
   channel: string | null;
   media_type: MediaType;
   requested_quality: string;
+  has_mixed_options: boolean;
   status: BatchStatus;
   total_items: number;
   completed_items: number;
@@ -161,6 +163,7 @@ export interface HistoryBatchSummary {
   channel: string | null;
   media_type: MediaType;
   requested_quality: string;
+  has_mixed_options: boolean;
   status: BatchStatus;
   total_items: number;
   completed_items: number;

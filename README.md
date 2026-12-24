@@ -258,6 +258,26 @@ curl -X POST http://localhost:8000/api/v1/downloads \
   }'
 ```
 
+### Mixed playlist downloads
+
+`POST /api/v1/batches` uses `option` as the default. Set `video_options` to override
+individual selected videos. For example, queue two tracks in one playlist-ordered ZIP:
+
+```json
+{
+  "link": "https://www.youtube.com/playlist?list=PLtest123456",
+  "video_ids": ["vid00000001", "vid00000002"],
+  "option": { "type": "mp3", "quality": "320kbps" },
+  "video_options": {
+    "vid00000002": { "type": "mp4", "quality": "1080p" }
+  }
+}
+```
+
+Omit `video_ids` to include the whole playlist. Overrides outside the selection are
+rejected. When `has_mixed_options` is true in a batch or History summary, the summary
+shows the first track's settings. Read each job for its requested and matched quality.
+
 ## Troubleshooting
 
 <details>

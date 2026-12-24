@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Annotated
 
@@ -73,16 +74,16 @@ async def create_batch(
     except InvalidYouTubeUrlError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    mp3_matched: str | None = None
+    # Validate each distinct target before fetching the playlist or creating any jobs.
+    mp3_matches: dict[str, str] = {}
+    targets = {(opt.type, opt.quality) for opt in payload.video_options.values()}
+    targets.add((payload.option.type, payload.option.quality))
     try:
-        if payload.option.type == "mp3":
-            mp3_matched, _ = match_mp3_quality(payload.option.quality)
-        else:
-            # Validate requested MP4 quality syntax upfront before fetching/queuing
-            match_mp4_quality(
-                payload.option.quality,
-                [Mp4QualityOption(quality="1080p", height=1080)],
-            )
+        for media_type, quality in targets:
+            if media_type == "mp3":
+                mp3_matches[quality], _ = match_mp3_quality(quality)
+            else:
+                match_mp4_quality(quality, [Mp4QualityOption(quality="1080p", height=1080)])
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -110,6 +111,12 @@ async def create_batch(
             detail="No downloadable videos found for this playlist selection.",
         )
 
+    if payload.video_options and not payload.video_options.keys() <= {e.video_id for e in entries}:
+        raise HTTPException(
+            status_code=400,
+            detail="Video options must refer to selected videos in this playlist.",
+        )
+
     batch = Batch(
         playlist_id=playlist_info.playlist_id,
         source_url=playlist_info.url,
@@ -128,31 +135,33 @@ async def create_batch(
     now = utcnow()
     to_enqueue: list[tuple[str, bool | None]] = []
 
-    for entry in entries:
+    for position, entry in enumerate(entries):
+        option = payload.video_options.get(entry.video_id, payload.option)
+        job = Job(
+            batch_id=batch.id,
+            video_id=entry.video_id,
+            source_url=entry.url,
+            title=entry.title,
+            thumbnail=entry.thumbnail,
+            channel=entry.channel,
+            duration=entry.duration,
+            media_type=option.type,
+            requested_quality=option.quality,
+            # History and ZIP order by created_at; avoid ties on coarse system clocks.
+            created_at=now + timedelta(microseconds=position),
+        )
         if entry.is_live:
-            db.add(
-                Job(
-                    batch_id=batch.id,
-                    video_id=entry.video_id,
-                    source_url=entry.url,
-                    title=entry.title,
-                    thumbnail=entry.thumbnail,
-                    channel=entry.channel,
-                    duration=entry.duration,
-                    media_type=payload.option.type,
-                    requested_quality=payload.option.quality,
-                    status="failed",
-                    stage="failed",
-                    progress=0.0,
-                    error_message="Active or upcoming livestreams are not supported.",
-                )
-            )
+            job.status = job.stage = "failed"
+            job.error_message = "Active or upcoming livestreams are not supported."
+            db.add(job)
             continue
 
-        matched_quality: str | None = mp3_matched
-        needs_transcode: bool | None = False if payload.option.type == "mp3" else None
-
-        if payload.option.type == "mp4":
+        matched_quality: str | None = None
+        needs_transcode: bool | None = None
+        if option.type == "mp3":
+            matched_quality = mp3_matches[option.quality]
+            needs_transcode = False
+        else:
             cached_meta = await db.get(MediaCache, f"video:{entry.video_id}")
             if cached_meta is not None:
                 meta_expires = ensure_utc(cached_meta.expires_at)
@@ -160,65 +169,31 @@ async def create_batch(
                     try:
                         vinfo = VideoInfoResponse.model_validate(cached_meta.payload)
                         if vinfo.mp4_qualities:
-                            opt = match_mp4_quality(payload.option.quality, vinfo.mp4_qualities)
+                            opt = match_mp4_quality(option.quality, vinfo.mp4_qualities)
                             matched_quality = opt.quality
                             needs_transcode = opt.needs_transcode
                     except Exception as exc:  # noqa: BLE001
                         logger.debug("Skipping stale cached MP4 metadata for %s: %s", entry.video_id, exc)
 
-        cache_key = (
-            build_cache_key(entry.video_id, payload.option.type, matched_quality)
+        job.matched_quality = matched_quality
+        job.cache_key = (
+            build_cache_key(entry.video_id, option.type, matched_quality)
             if matched_quality is not None
             else None
         )
-        cached_job = await find_cached_job(db, cache_key) if cache_key else None
-
+        cached_job = await find_cached_job(db, job.cache_key) if job.cache_key else None
+        db.add(job)
         if cached_job is not None and cached_job.file_path and matched_quality is not None:
             cached_path = Path(cached_job.file_path)
-            db.add(
-                Job(
-                    batch_id=batch.id,
-                    video_id=entry.video_id,
-                    source_url=entry.url,
-                    title=entry.title,
-                    thumbnail=entry.thumbnail,
-                    channel=entry.channel,
-                    duration=entry.duration,
-                    media_type=payload.option.type,
-                    requested_quality=payload.option.quality,
-                    matched_quality=matched_quality,
-                    cache_key=cache_key,
-                    status="completed",
-                    stage="completed",
-                    progress=100.0,
-                    file_path=str(cached_path),
-                    file_name=build_download_filename(
-                        entry.title, matched_quality, payload.option.type
-                    ),
-                    file_size=cached_path.stat().st_size,
-                    cache_hit=True,
-                    completed_at=now,
-                    expires_at=now + settings.file_ttl_timedelta,
-                )
-            )
+            job.status = job.stage = "completed"
+            job.progress = 100.0
+            job.file_path = str(cached_path)
+            job.file_name = build_download_filename(entry.title, matched_quality, option.type)
+            job.file_size = cached_path.stat().st_size
+            job.cache_hit = True
+            job.completed_at = now
+            job.expires_at = now + settings.file_ttl_timedelta
         else:
-            job = Job(
-                batch_id=batch.id,
-                video_id=entry.video_id,
-                source_url=entry.url,
-                title=entry.title,
-                thumbnail=entry.thumbnail,
-                channel=entry.channel,
-                duration=entry.duration,
-                media_type=payload.option.type,
-                requested_quality=payload.option.quality,
-                matched_quality=matched_quality,
-                cache_key=cache_key,
-                status="queued",
-                stage="queued",
-                progress=0.0,
-            )
-            db.add(job)
             await db.flush()
             to_enqueue.append((job.id, needs_transcode))
 
