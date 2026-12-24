@@ -9,6 +9,7 @@ import time
 import zipfile
 from collections import Counter
 from datetime import datetime, timedelta
+from itertools import count
 from pathlib import Path
 from typing import Any
 
@@ -157,12 +158,38 @@ def _norm_path(path_str: str) -> str:
     return os.path.normcase(str(Path(path_str).resolve()))
 
 
+class _JobQueue:
+    """FIFO within each priority, with backpressure only on new submissions."""
+
+    def __init__(self, capacity: int) -> None:
+        self._items: asyncio.PriorityQueue[tuple[int, int, str, int]] = asyncio.PriorityQueue()
+        self._slots = asyncio.BoundedSemaphore(capacity)
+        self._sequence = count()
+
+    async def put(self, job_id: str, run_id: int) -> None:
+        await self._slots.acquire()
+        self._items.put_nowait((1, next(self._sequence), job_id, run_id))
+
+    def put_retry(self, job_id: str, run_id: int) -> None:
+        # Already admitted jobs must not wait behind a full playlist to enter the queue.
+        self._items.put_nowait((0, next(self._sequence), job_id, run_id))
+
+    async def get(self) -> tuple[str, int]:
+        priority, _, job_id, run_id = await self._items.get()
+        if priority == 1:
+            self._slots.release()
+        return job_id, run_id
+
+    def task_done(self) -> None:
+        self._items.task_done()
+
+
 class WorkerManager:
     """Manages bounded job queue, worker pool, live cancellation, batch sync, ZIPs, and TTL/size cleanup."""
 
     def __init__(self) -> None:
         self._session_factory: async_sessionmaker[AsyncSession] | None = None
-        self._queue: asyncio.Queue[tuple[str, int]] | None = None
+        self._queue: _JobQueue | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._workers: list[asyncio.Task[None]] = []
         self._retry_tasks: dict[str, asyncio.Task[None]] = {}
@@ -227,7 +254,7 @@ class WorkerManager:
         self.ensure_storage_dirs()
         self._loop = asyncio.get_running_loop()
         queue_capacity = max(settings.max_concurrent_jobs * 100, 200)
-        self._queue = asyncio.Queue(maxsize=queue_capacity)
+        self._queue = _JobQueue(queue_capacity)
         self._running = True
 
         await self.recover_interrupted_jobs()
@@ -354,7 +381,7 @@ class WorkerManager:
         self._cancel_events[(job_id, run_id)] = threading.Event()
         if needs_transcode is not None:
             self._transcode_hints[(job_id, run_id)] = needs_transcode
-        await self._queue.put((job_id, run_id))
+        await self._queue.put(job_id, run_id)
 
     def _cancel_retry(self, job_id: str) -> None:
         task = self._retry_tasks.pop(job_id, None)
@@ -602,12 +629,12 @@ class WorkerManager:
                 self._queue.task_done()
 
     async def _requeue_at(self, job_id: str, run_id: int, deadline: datetime) -> None:
-        # Wait outside the worker pool, including when the bounded queue is full.
+        # The countdown never occupies a worker.
         try:
             await asyncio.sleep(max(0, (deadline - utcnow()).total_seconds()))
             if self._running and self._is_current_run(job_id, run_id):
                 assert self._queue is not None
-                await self._queue.put((job_id, run_id))
+                self._queue.put_retry(job_id, run_id)
         finally:
             if self._retry_tasks.get(job_id) is asyncio.current_task():
                 self._retry_tasks.pop(job_id)

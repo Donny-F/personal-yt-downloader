@@ -227,7 +227,8 @@ function RetryCountdown({
 
   return (
     <span role="timer" className="tabular-nums">
-      {seconds > 0 ? `Retrying in ${seconds}s` : "Retrying"} ({attempt}/{limit})
+      {seconds > 0 ? `Retrying in ${seconds}s` : "Waiting for a download slot"}{" "}
+      ({attempt}/{limit})
     </span>
   );
 }

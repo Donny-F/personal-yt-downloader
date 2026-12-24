@@ -39,13 +39,14 @@ async def db_session_factory() -> AsyncIterator[async_sessionmaker[AsyncSession]
 
 @pytest_asyncio.fixture
 async def client(
+    request: pytest.FixtureRequest,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     db_session_factory: async_sessionmaker[AsyncSession],
 ) -> AsyncIterator[httpx.AsyncClient]:
     storage_path = tmp_path / "storage"
     monkeypatch.setattr(settings, "storage_dir", str(storage_path))
-    monkeypatch.setattr(settings, "max_concurrent_jobs", 2)
+    monkeypatch.setattr(settings, "max_concurrent_jobs", getattr(request, "param", 2))
 
     async def _override_get_db() -> AsyncIterator[AsyncSession]:
         async with db_session_factory() as session:

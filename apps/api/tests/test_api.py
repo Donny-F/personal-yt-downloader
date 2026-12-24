@@ -688,6 +688,94 @@ async def test_batch_retry_waits_free_worker_slots_and_can_be_cancelled(
     assert retry_download.call_count == 3
 
 
+async def test_ready_retry_precedes_even_a_full_regular_queue() -> None:
+    queue = worker._JobQueue(capacity=2)
+    await queue.put("first", 1)
+    await queue.put("second", 1)
+    queue.put_retry("retry", 1)
+    assert await queue.get() == ("retry", 1)
+    assert await queue.get() == ("first", 1)
+    assert await queue.get() == ("second", 1)
+
+
+@pytest.mark.parametrize("client", [3], indirect=True)
+async def test_ready_retries_take_next_free_slots_in_readiness_order(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    retry_download: Mock,
+    retry_waits: asyncio.Queue[tuple[float, asyncio.Future[None]]],
+) -> None:
+    playlist = _sample_playlist_info()
+    ids = [f"vid{i:08d}" for i in range(1, 8)]
+    playlist.entries = [
+        PlaylistEntryItem(
+            index=i, video_id=vid, url=f"https://youtu.be/{vid}", title=f"Track {i}"
+        )
+        for i, vid in enumerate(ids, 1)
+    ]
+    playlist.entry_count = len(ids)
+    monkeypatch.setattr(youtube, "fetch_playlist_info", lambda _url: playlist)
+    loop = asyncio.get_running_loop()
+    starts: asyncio.Queue[str] = asyncio.Queue()
+    gates = {vid: threading.Event() for vid in ids}
+    fail_once = set(ids[:2])
+
+    def download(**kwargs: Any) -> Path:
+        vid = kwargs["video_id"]
+        gate = gates[vid]
+        loop.call_soon_threadsafe(starts.put_nowait, vid)
+        if not gate.wait(timeout=10):
+            raise AssertionError(f"Track {vid} was never released")
+        if vid in fail_once:
+            fail_once.remove(vid)
+            gates[vid] = threading.Event()
+            raise youtube.YouTubeExtractionError("HTTP Error 403: Forbidden")
+        return _successful_download(**kwargs)
+
+    async def next_start() -> str:
+        return await asyncio.wait_for(starts.get(), timeout=3)
+
+    retry_download.side_effect = download
+    try:
+        response = await client.post(
+            "/api/v1/batches",
+            json={"link": playlist.url, "option": {"type": "mp3", "quality": "128kbps"}},
+        )
+        assert response.status_code == 200
+        assert {await next_start() for _ in range(3)} == set(ids[:3])
+
+        # During backoff tracks 4 and 5 use the slots vacated by tracks 1 and 2.
+        resumes = []
+        for i in range(2):
+            gates[ids[i]].set()
+            _, resume = await asyncio.wait_for(retry_waits.get(), timeout=3)
+            resumes.append(resume)
+            assert await next_start() == ids[i + 3]
+
+        # Track 2 becomes ready first. Neither retry may preempt tracks 3–5.
+        for resume in reversed(resumes):
+            resume.set_result(None)
+        await asyncio.sleep(0)
+        assert starts.empty()
+        for finished, expected in ((2, 1), (3, 0), (4, 5), (1, 6)):
+            gates[ids[finished]].set()
+            assert await next_start() == ids[expected]
+
+        # Finish one at a time so concurrent sessions don't share a write transaction
+        # on the in-memory SQLite connection. Check the same events the UI receives.
+        async with worker.event_broker.subscribe(f"batch:{response.json()['id']}") as updates:
+            for completed, index in enumerate((0, 5, 6), start=5):
+                gates[ids[index]].set()
+                snapshot = await asyncio.wait_for(updates.get(), timeout=3)
+                assert snapshot["completed_items"] == completed
+            assert snapshot["status"] == "completed"
+    finally:
+        for gate in gates.values():
+            gate.set()
+
+    assert retry_download.call_count == 9
+
+
 @pytest.mark.asyncio
 async def test_batch_download_zip_and_history_filters(
     client: httpx.AsyncClient,
