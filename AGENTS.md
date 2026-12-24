@@ -1,5 +1,12 @@
 # Project Agent Guidelines
 
+## Branch, Test, and Merge Workflow
+1. **Discussion only:** If the user asks for an opinion or says to wait, discuss the approach and wait for approval before editing.
+2. **New issue:** Start from up-to-date `main` and create a dedicated branch (e.g. `fix/<issue>`). Never commit directly to `main`. Preserve unrelated local changes.
+3. **Implement and push:** Verify the change, commit only the relevant files, and push the branch to GitHub. Report the branch, checks, and how to test locally (`start.bat` on Windows).
+4. **Wait for user testing:** Leave the branch checked out. For feedback on the same issue, update that branch, verify, push, and wait again.
+5. **Explicit approval only:** Create a PR or merge only when the user explicitly requests that action for the current branch. “Looks good” alone is not approval. On “PR and merge,” open the PR against `main`, merge it, confirm GitHub reports it merged, then switch back to `main` and fast-forward to `origin/main`.
+
 ## UI Component Policy (Strict)
 - Always use **shadcn/ui** components (`apps/web/src/components/ui/*`) for all UI controls, dialogs, cards, badges, tabs, progress bars, tables, selects, switches, checkboxes, alerts, tooltips, skeletons, and notifications.
 - Do **not** build custom HTML/Tailwind primitives manually when an equivalent shadcn/ui component exists. Install additional shadcn components via `pnpm --filter web dlx shadcn@latest add <component>` whenever needed.
