@@ -206,53 +206,43 @@ export function UrlInspector({
             </div>
 
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-              <div className="relative flex-1">
-                <Input
-                  ref={inputRef}
-                  id={inputId}
-                  name="link"
-                  type="url"
-                  inputMode="url"
-                  autoComplete="url"
-                  autoCorrect="off"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  enterKeyHint="go"
-                  required
-                  value={url}
-                  onChange={handleInputChange}
-                  onBlur={handleBlur}
-                  aria-invalid={validationError ? "true" : "false"}
-                  aria-describedby={describedBy}
-                  placeholder="https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-                  className="h-10 pr-9 font-mono text-sm"
-                />
-                {url ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    onClick={handleClear}
-                    aria-label="Clear URL input"
-                    className="absolute top-1/2 right-1.5 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                  >
-                    <X aria-hidden="true" className="size-3.5" />
-                  </Button>
-                ) : null}
-              </div>
+              <Input
+                ref={inputRef}
+                id={inputId}
+                name="link"
+                type="url"
+                inputMode="url"
+                autoComplete="url"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                enterKeyHint="go"
+                required
+                value={url}
+                onChange={handleInputChange}
+                onBlur={handleBlur}
+                aria-invalid={validationError ? "true" : "false"}
+                aria-describedby={describedBy}
+                placeholder="https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+                className="h-10 font-mono text-sm sm:flex-1"
+              />
 
               <div className="flex items-center gap-2">
-                {showPasteButton ? (
+                {url || showPasteButton ? (
                   <Button
                     type="button"
                     variant="outline"
                     size="lg"
-                    onClick={handlePaste}
-                    disabled={isLoading}
+                    onClick={url ? handleClear : handlePaste}
+                    disabled={!url && isLoading}
                     className="h-10 flex-1 gap-1.5 px-3 sm:flex-none"
                   >
-                    <ClipboardPaste aria-hidden="true" className="size-4" />
-                    Paste
+                    {url ? (
+                      <X aria-hidden="true" className="size-4" />
+                    ) : (
+                      <ClipboardPaste aria-hidden="true" className="size-4" />
+                    )}
+                    {url ? "Clear" : "Paste"}
                   </Button>
                 ) : null}
                 <Button
