@@ -20,6 +20,7 @@ import {
   BATCH_MP4_TARGETS,
   formatDuration,
   MP3_QUALITIES,
+  type BatchDownloadRequest,
   type DownloadOption,
   type MediaType,
   type Mp3Quality,
@@ -30,6 +31,7 @@ import {
   type UserPreferences,
 } from "@/lib/preferences";
 import { InfoTooltip } from "@/components/info-tooltip";
+import { TrackOptions } from "@/components/track-options";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter, CardHeader } from "@/components/ui/card";
@@ -61,7 +63,7 @@ interface PlaylistPreviewCardProps {
   onPreferencesChange: (
     patch: Partial<Pick<UserPreferences, "mediaType" | "mp3Quality" | "mp4Quality">>,
   ) => void;
-  onQueueBatch: (videoIds: string[], option: DownloadOption) => void;
+  onQueueBatch: (request: BatchDownloadRequest) => void;
   onInspectVideo: (url: string) => void;
 }
 
@@ -107,6 +109,18 @@ export function PlaylistPreviewCard({
   const [mp4Quality, setMp4Quality] = React.useState<string>(() =>
     resolvePreferredTargetQuality(preferredMp4Quality, mp4Targets),
   );
+
+  const [overrides, setOverrides] = React.useState<Map<string, DownloadOption>>(
+    () => new Map(),
+  );
+  const changeTrack = React.useCallback((id: string, option: DownloadOption | null) => {
+    setOverrides((previous) => {
+      const next = new Map(previous);
+      if (option) next.set(id, option);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
 
   const handleMediaTypeChange = (next: MediaType) => {
     setMediaType(next);
@@ -180,22 +194,31 @@ export function PlaylistPreviewCard({
     });
   };
 
-  const orderedSelectedIds = React.useMemo(
-    () =>
-      playlist.entries
-        .filter((e) => !e.is_live && selectedIds.has(e.video_id))
-        .map((e) => e.video_id),
-    [playlist.entries, selectedIds],
-  );
-
   const activeQuality = mediaType === "mp3" ? mp3Quality : mp4Quality;
-  const selectedCount = orderedSelectedIds.length;
+  const selectedCount = selectedIds.size;
+  let mp3Count = 0;
+  let mixedQuality = false;
+  let selectedQuality: string | undefined;
+  for (const id of selectedIds) {
+    const option = overrides.get(id);
+    if ((option?.type ?? mediaType) === "mp3") mp3Count++;
+    const quality = option?.quality ?? activeQuality;
+    selectedQuality ??= quality;
+    if (quality !== selectedQuality) mixedQuality = true;
+  }
+  const mp4Count = selectedCount - mp3Count;
 
   const handleQueue = () => {
     if (selectedCount === 0 || isSubmitting) return;
-    onQueueBatch(orderedSelectedIds, {
-      type: mediaType,
-      quality: activeQuality,
+    const videoOptions: Record<string, DownloadOption> = {};
+    for (const [id, option] of overrides) {
+      if (selectedIds.has(id)) videoOptions[id] = option;
+    }
+    onQueueBatch({
+      link: playlist.url,
+      video_ids: [...selectedIds],
+      option: { type: mediaType, quality: activeQuality },
+      video_options: videoOptions,
     });
   };
 
@@ -298,7 +321,7 @@ export function PlaylistPreviewCard({
       <CardContent className="space-y-4">
         {/* Batch output format controls */}
         <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/35 p-3.5 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+          <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
             <Tabs
               value={mediaType}
               onValueChange={(val) => handleMediaTypeChange(val as MediaType)}
@@ -356,14 +379,23 @@ export function PlaylistPreviewCard({
                 </SelectContent>
               </Select>
             </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={isSubmitting || overrides.size === 0}
+              onClick={() => setOverrides(new Map())}
+              title="Replace all custom settings, including hidden tracks"
+            >
+              Apply to all
+            </Button>
           </div>
 
           <p className="flex items-start gap-1.5 text-xs text-muted-foreground lg:max-w-sm lg:text-right">
             <Info aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
             <span>
-              {mediaType === "mp4"
-                ? "Each video downloads at its closest available native resolution without upscaling."
-                : "Converts selected tracks with embedded ID3 metadata and cover art, bundled into a ZIP."}
+              Defaults apply unless a track is customized. MP4 uses the closest
+              native resolution without upscaling.
             </span>
           </p>
         </div>
@@ -428,7 +460,7 @@ export function PlaylistPreviewCard({
         </search>
 
         {/* Scrollable entry rows */}
-        <ScrollArea className="h-[360px] rounded-lg border border-border">
+        <ScrollArea className="h-[360px] rounded-lg border border-border [&_[data-slot=scroll-area-viewport]>div]:!block">
           {filteredEntries.length === 0 ? (
             <div className="flex h-[320px] flex-col items-center justify-center gap-2 p-6 text-center">
               <p className="text-sm font-medium text-foreground">
@@ -446,18 +478,22 @@ export function PlaylistPreviewCard({
           ) : (
             <div className="divide-y divide-border">
               {filteredEntries.map((entry) => {
-                const rowId = `pl-${playlist.playlist_id}-${entry.video_id}`;
+                const rowId = `pl-${playlist.playlist_id}-${entry.index}`;
                 const isSelected = selectedIds.has(entry.video_id);
+                const custom = overrides.get(entry.video_id);
+                const type = custom?.type ?? mediaType;
 
                 return (
                   <div
                     key={`${entry.index}-${entry.video_id}`}
-                    className={`flex items-center gap-3 px-3 py-2.5 transition-colors ${
+                    className={`flex flex-wrap items-center gap-2 px-2 py-2.5 transition-colors sm:px-3 md:flex-nowrap md:gap-3 ${
                       entry.is_live
                         ? "bg-muted/30 opacity-70"
-                        : isSelected
-                          ? "bg-primary/[0.03] hover:bg-muted/50"
-                          : "hover:bg-muted/50"
+                        : custom
+                          ? "bg-primary/[0.07]"
+                          : isSelected
+                            ? "bg-primary/[0.03] hover:bg-muted/50"
+                            : "hover:bg-muted/50"
                     }`}
                   >
                     <Checkbox
@@ -505,7 +541,7 @@ export function PlaylistPreviewCard({
                         {entry.is_live ? (
                           <Badge
                             variant="destructive"
-                            className="h-4.5 shrink-0 gap-1 px-1.5 text-[10px]"
+                            className="hidden h-4.5 shrink-0 gap-1 px-1.5 text-[10px] md:inline-flex"
                           >
                             <Radio aria-hidden="true" className="size-2.5" />
                             Live (unsupported)
@@ -518,6 +554,22 @@ export function PlaylistPreviewCard({
                         </p>
                       ) : null}
                     </div>
+
+                    {!entry.is_live ? (
+                      <div className="order-1 flex basis-[calc(100%-4.5rem)] md:order-none md:basis-auto">
+                        <TrackOptions
+                          id={entry.video_id}
+                          title={entry.title}
+                          type={type}
+                          quality={custom?.quality ?? activeQuality}
+                          qualities={type === "mp3" ? mp3Options : mp4Targets}
+                          alternateQuality={type === "mp3" ? mp4Quality : mp3Quality}
+                          customized={Boolean(custom)}
+                          disabled={isSubmitting}
+                          onChange={changeTrack}
+                        />
+                      </div>
+                    ) : null}
 
                     <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
                       {entry.is_live ? "LIVE" : formatDuration(entry.duration)}
@@ -532,9 +584,10 @@ export function PlaylistPreviewCard({
                           disabled={entry.is_live}
                           onClick={() => onInspectVideo(entry.url)}
                           aria-label={`Inspect ${entry.title} individually`}
-                          className="shrink-0"
+                          className="order-2 ml-auto shrink-0 max-[360px]:size-6 max-[360px]:p-0 md:order-none md:ml-0"
                         >
-                          Inspect
+                          <Search aria-hidden="true" className="size-3 min-[360px]:hidden" />
+                          <span className="max-[360px]:hidden">Inspect</span>
                         </Button>
                       </TooltipTrigger>
                       <TooltipContent side="left">
@@ -554,13 +607,21 @@ export function PlaylistPreviewCard({
           <span className="font-medium text-foreground tabular-nums">
             {selectedCount} {selectedCount === 1 ? "video" : "videos"} selected
           </span>
-          <span>&middot;</span>
-          <Badge variant="outline" className="font-mono uppercase">
-            {mediaType}
-          </Badge>
-          <Badge variant="secondary" className="font-mono tabular-nums">
-            {activeQuality}
-          </Badge>
+          {mp3Count > 0 ? (
+            <Badge variant="outline" className="font-mono">
+              MP3{mp4Count > 0 ? ` × ${mp3Count}` : ""}
+            </Badge>
+          ) : null}
+          {mp4Count > 0 ? (
+            <Badge variant="outline" className="font-mono">
+              MP4{mp3Count > 0 ? ` × ${mp4Count}` : ""}
+            </Badge>
+          ) : null}
+          {selectedCount > 0 && (!mp3Count || !mp4Count) ? (
+            <Badge variant="secondary" className="font-mono tabular-nums">
+              {mixedQuality ? "Mixed qualities" : selectedQuality}
+            </Badge>
+          ) : null}
         </div>
 
         <Button
