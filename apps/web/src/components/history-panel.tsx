@@ -1204,7 +1204,9 @@ export function HistoryPanel({
                               variant="outline"
                               className="hidden h-5 shrink-0 font-mono text-[10px] uppercase sm:inline-flex"
                             >
-                              {batch.media_type} {batch.requested_quality}
+                              {batch.has_mixed_options
+                                ? "Mixed settings"
+                                : `${batch.media_type} ${batch.requested_quality}`}
                             </Badge>
 
                             {batch.failed_items > 0 ? (

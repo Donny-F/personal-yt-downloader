@@ -677,18 +677,18 @@ function BatchCard({
                 <ListVideo aria-hidden="true" className="size-3" />
                 Batch
               </Badge>
-              <Badge
-                variant="outline"
-                className="font-mono text-[10px] uppercase"
-              >
-                {batch.media_type}
-              </Badge>
-              <Badge
-                variant="secondary"
-                className="font-mono text-[10px] tabular-nums"
-              >
-                {batch.requested_quality}
-              </Badge>
+              {batch.has_mixed_options ? (
+                <Badge variant="outline">Mixed settings</Badge>
+              ) : (
+                <>
+                  <Badge variant="outline" className="font-mono text-[10px] uppercase">
+                    {batch.media_type}
+                  </Badge>
+                  <Badge variant="secondary" className="font-mono text-[10px] tabular-nums">
+                    {batch.requested_quality}
+                  </Badge>
+                </>
+              )}
               <BatchStatusBadge status={batch.status} />
               {isDownloaded ? (
                 <InfoTooltip

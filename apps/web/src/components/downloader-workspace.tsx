@@ -4,6 +4,7 @@ import * as React from "react";
 import { ArrowUpCircle, RotateCcw, X } from "lucide-react";
 import { toast } from "sonner";
 import type {
+  BatchDownloadRequest,
   BatchResponse,
   DownloadOption,
   HistoryBatchSummary,
@@ -1324,7 +1325,7 @@ export function DownloaderWorkspace() {
   );
 
   const registerCreatedBatch = React.useCallback(
-    (batch: BatchResponse, option: DownloadOption) => {
+    (batch: BatchResponse) => {
       updatePersonalQueue((prev) => addTrackedBatch(prev, batch.id));
       setBatches((prev) => upsertBatchList(prev, batch));
 
@@ -1336,7 +1337,11 @@ export function DownloaderWorkspace() {
         autoDownloadedRef.current.delete(`batch:${batch.id}`);
         ensureBatchSubscription(batch.id);
         toast.info(`Batch queued: ${batch.title}`, {
-          description: `${batch.total_items} videos · ${option.type.toUpperCase()} ${option.quality}`,
+          description: `${batch.total_items} videos · ${
+            batch.has_mixed_options
+              ? "Mixed settings"
+              : `${batch.media_type.toUpperCase()} ${batch.requested_quality}`
+          }`,
         });
       } else {
         const key = `batch:${batch.id}`;
@@ -1374,16 +1379,10 @@ export function DownloaderWorkspace() {
 
   // Start playlist batch conversion
   const handleCreateBatch = React.useCallback(
-    async (videoIds: string[], option: DownloadOption) => {
-      if (!mediaInfo || mediaInfo.kind !== "playlist") return;
+    async (request: BatchDownloadRequest) => {
       setIsSubmittingJob(true);
       try {
-        const batch = await createBatch({
-          link: mediaInfo.url,
-          video_ids: videoIds,
-          option,
-        });
-        registerCreatedBatch(batch, option);
+        registerCreatedBatch(await createBatch(request));
       } catch (error) {
         toast.error("Failed to queue playlist batch", {
           description: getErrorMessage(
@@ -1395,7 +1394,7 @@ export function DownloaderWorkspace() {
         setIsSubmittingJob(false);
       }
     },
-    [mediaInfo, registerCreatedBatch],
+    [registerCreatedBatch],
   );
 
   // Re-queue an entire playlist from its history accordion using the same format/quality
@@ -1409,15 +1408,25 @@ export function DownloaderWorkspace() {
         return;
       }
 
-      const option: DownloadOption = {
-        type: batch.media_type,
-        quality: batch.requested_quality,
+      const request: BatchDownloadRequest = {
+        link,
+        option: { type: batch.media_type, quality: batch.requested_quality },
       };
 
       setBatchBusy(batch.id, true);
       try {
-        const created = await createBatch({ link, option });
-        registerCreatedBatch(created, option);
+        if (batch.has_mixed_options) {
+          // History previews can be filtered or paginated. Replay the full saved selection.
+          const { jobs } = await getBatch(batch.id);
+          request.video_ids = jobs.map((job) => job.video_id);
+          request.video_options = Object.fromEntries(
+            jobs.map((job) => [
+              job.video_id,
+              { type: job.media_type, quality: job.requested_quality },
+            ]),
+          );
+        }
+        registerCreatedBatch(await createBatch(request));
       } catch (error) {
         toast.error("Failed to re-download playlist", {
           description: getErrorMessage(
@@ -2124,7 +2133,7 @@ export function DownloaderWorkspace() {
                 preferredMp3Quality={userPreferences.mp3Quality}
                 preferredMp4Quality={userPreferences.mp4Quality}
                 onPreferencesChange={patchUserPreferences}
-                onQueueBatch={(ids, opt) => void handleCreateBatch(ids, opt)}
+                onQueueBatch={handleCreateBatch}
                 onInspectVideo={handleInspectPlaylistVideo}
               />
             )}
