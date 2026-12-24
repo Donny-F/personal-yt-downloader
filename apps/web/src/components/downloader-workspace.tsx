@@ -7,7 +7,7 @@ import type {
   BatchDownloadRequest,
   BatchResponse,
   DownloadOption,
-  HistoryBatchSummary,
+  DownloadRequest,
   HistoryEntry,
   HistoryPageSize,
   InfoMode,
@@ -63,7 +63,6 @@ import {
 import {
   formatExpiredReason,
   resolveHistoryDateRange,
-  resolveYouTubePlaylistUrl,
   type HistoryDatePreset,
 } from "@/lib/format";
 import { DownloadQueue } from "@/components/download-queue";
@@ -76,7 +75,6 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 
 const HISTORY_BATCH_PREVIEW_LIMIT = 15;
-const MAX_RECENT_QUEUE_JOBS = 12;
 const MAX_RECENT_BATCHES = 6;
 
 function updateJobInHistoryEntries(
@@ -194,7 +192,7 @@ function getErrorMessage(error: unknown, fallback: string): string {
 function upsertJobList(list: JobResponse[], next: JobResponse): JobResponse[] {
   const index = list.findIndex((item) => item.id === next.id);
   if (index === -1) {
-    return [next, ...list].slice(0, MAX_RECENT_QUEUE_JOBS);
+    return [next, ...list];
   }
   const copy = [...list];
   copy[index] = next;
@@ -1019,7 +1017,7 @@ export function DownloaderWorkspace() {
           }
         });
 
-        setQueueJobs(hydratedJobs.slice(0, MAX_RECENT_QUEUE_JOBS));
+        setQueueJobs(hydratedJobs);
         setBatches(hydratedBatches.slice(0, MAX_RECENT_BATCHES));
 
         if (staleJobIds.size > 0 || staleBatchIds.size > 0) {
@@ -1246,63 +1244,69 @@ export function DownloaderWorkspace() {
     [forceRefresh, handleInspect],
   );
 
-  // Start single video conversion
+  const queueVideo = React.useCallback(
+    async (request: DownloadRequest, notify = true) => {
+      const job = await createDownload(request);
+      const { option } = request;
+      const joinedInFlightJob =
+        notify &&
+        (job.status === "downloading" ||
+          job.status === "converting" ||
+          queueJobsRef.current.some(
+            (existing) =>
+              existing.id === job.id && !isTerminalJobStatus(existing.status),
+          ));
+
+      updatePersonalQueue((prev) => addTrackedJob(prev, job.id));
+      setQueueJobs((prev) => upsertJobList(prev, job));
+
+      if (job.cache_hit && job.status === "completed") {
+        announcedTerminalRef.current.add(job.id);
+        const autoHref = resolveFileUrl(job.download_url);
+        const shouldAutoSave =
+          autoDownloadRef.current &&
+          job.file_available &&
+          Boolean(autoHref) &&
+          !autoDownloadedRef.current.has(job.id);
+        if (shouldAutoSave && autoHref) {
+          autoDownloadedRef.current.add(job.id);
+          updatePersonalQueue((prev) => markJobDownloaded(prev, job.id));
+          triggerBrowserDownload(autoHref, job.file_name);
+        }
+        if (!notify) return;
+        toast.success(`Cache hit: ${job.title}`, {
+          description: shouldAutoSave
+            ? "Cached file is saving automatically..."
+            : "File is ready for immediate download.",
+        });
+        announce(`Cached download ready for ${job.title}`);
+      } else if (!isTerminalJobStatus(job.status)) {
+        announcedTerminalRef.current.delete(job.id);
+        ensureJobSubscription(job.id);
+        if (!notify) return;
+        if (joinedInFlightJob) {
+          toast.info(`Already in progress: ${job.title}`, {
+            description:
+              "Attached to the active conversion instead of duplicating it.",
+          });
+          announce(`Attached to active download for ${job.title}`);
+        } else {
+          toast.info(`Queued: ${job.title}`, {
+            description: `${option.type.toUpperCase()} · ${option.quality}`,
+          });
+          announce(`Queued ${option.type} download for ${job.title}`);
+        }
+      }
+    },
+    [announce, ensureJobSubscription, updatePersonalQueue],
+  );
+
   const handleCreateDownload = React.useCallback(
     async (option: DownloadOption) => {
       if (!mediaInfo || mediaInfo.kind !== "video") return;
       setIsSubmittingJob(true);
       try {
-        const job = await createDownload({
-          link: mediaInfo.url,
-          option,
-        });
-        const alreadyActiveOnDevice = queueJobsRef.current.some(
-          (existing) =>
-            existing.id === job.id && !isTerminalJobStatus(existing.status),
-        );
-        const joinedInFlightJob =
-          alreadyActiveOnDevice ||
-          job.status === "downloading" ||
-          job.status === "converting";
-
-        updatePersonalQueue((prev) => addTrackedJob(prev, job.id));
-        setQueueJobs((prev) => upsertJobList(prev, job));
-
-        if (job.cache_hit && job.status === "completed") {
-          announcedTerminalRef.current.add(job.id);
-          const autoHref = resolveFileUrl(job.download_url);
-          const shouldAutoSave =
-            autoDownloadRef.current &&
-            job.file_available &&
-            Boolean(autoHref) &&
-            !autoDownloadedRef.current.has(job.id);
-          if (shouldAutoSave && autoHref) {
-            autoDownloadedRef.current.add(job.id);
-            updatePersonalQueue((prev) => markJobDownloaded(prev, job.id));
-            triggerBrowserDownload(autoHref, job.file_name);
-          }
-          toast.success(`Cache hit: ${job.title}`, {
-            description: shouldAutoSave
-              ? "Cached file is saving automatically..."
-              : "File is ready for immediate download.",
-          });
-          announce(`Cached download ready for ${job.title}`);
-        } else if (!isTerminalJobStatus(job.status)) {
-          announcedTerminalRef.current.delete(job.id);
-          ensureJobSubscription(job.id);
-          if (joinedInFlightJob) {
-            toast.info(`Already in progress: ${job.title}`, {
-              description: "Attached to the active conversion instead of duplicating it.",
-            });
-            announce(`Attached to active download for ${job.title}`);
-          } else {
-            toast.info(`Queued: ${job.title}`, {
-              description: `${option.type.toUpperCase()} · ${option.quality}`,
-            });
-            announce(`Queued ${option.type} download for ${job.title}`);
-          }
-        }
-
+        await queueVideo({ link: mediaInfo.url, option });
         triggerHistoryRefresh(false);
       } catch (error) {
         toast.error("Failed to queue download", {
@@ -1315,13 +1319,7 @@ export function DownloaderWorkspace() {
         setIsSubmittingJob(false);
       }
     },
-    [
-      announce,
-      ensureJobSubscription,
-      mediaInfo,
-      triggerHistoryRefresh,
-      updatePersonalQueue,
-    ],
+    [mediaInfo, queueVideo, triggerHistoryRefresh],
   );
 
   const registerCreatedBatch = React.useCallback(
@@ -1395,50 +1393,6 @@ export function DownloaderWorkspace() {
       }
     },
     [registerCreatedBatch],
-  );
-
-  // Re-queue an entire playlist from its history accordion using the same format/quality
-  const handleRedownloadBatch = React.useCallback(
-    async (batch: HistoryBatchSummary) => {
-      const link = resolveYouTubePlaylistUrl(batch.source_url, batch.playlist_id);
-      if (!link) {
-        toast.error("Cannot re-download playlist", {
-          description: "This history entry does not include a playlist URL.",
-        });
-        return;
-      }
-
-      const request: BatchDownloadRequest = {
-        link,
-        option: { type: batch.media_type, quality: batch.requested_quality },
-      };
-
-      setBatchBusy(batch.id, true);
-      try {
-        if (batch.has_mixed_options) {
-          // History previews can be filtered or paginated. Replay the full saved selection.
-          const { jobs } = await getBatch(batch.id);
-          request.video_ids = jobs.map((job) => job.video_id);
-          request.video_options = Object.fromEntries(
-            jobs.map((job) => [
-              job.video_id,
-              { type: job.media_type, quality: job.requested_quality },
-            ]),
-          );
-        }
-        registerCreatedBatch(await createBatch(request));
-      } catch (error) {
-        toast.error("Failed to re-download playlist", {
-          description: getErrorMessage(
-            error,
-            "The backend rejected the batch download request.",
-          ),
-        });
-      } finally {
-        setBatchBusy(batch.id, false);
-      }
-    },
-    [registerCreatedBatch, setBatchBusy],
   );
 
   // Cancel active job
@@ -2197,7 +2151,10 @@ export function DownloaderWorkspace() {
           }}
           onDownloadJob={(job) => void handleDownloadJob(job)}
           onDownloadBatchZip={(batch) => void handleDownloadBatchZip(batch)}
-          onRedownloadBatch={(batch) => void handleRedownloadBatch(batch)}
+          onQueueVideo={(request) => queueVideo(request, false)}
+          onQueuePlaylist={async (request) => {
+            registerCreatedBatch(await createBatch(request));
+          }}
           onRetryJob={(id) => void handleRetryJob(id)}
           onDeleteJobs={handleDeleteHistoryJobs}
           isDeletingHistory={isDeletingHistory}

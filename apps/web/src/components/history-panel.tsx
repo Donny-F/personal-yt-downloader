@@ -27,13 +27,17 @@ import {
 import {
   HISTORY_PAGE_SIZE_OPTIONS,
   formatBytes,
+  type BatchDownloadRequest,
+  type DownloadRequest,
   type HistoryBatchEntry,
   type HistoryBatchSummary,
   type HistoryEntry,
   type HistoryPageSize,
   type JobResponse,
 } from "@yt-downloader/shared";
-import { resolveFileUrl } from "@/lib/api";
+import { toast } from "sonner";
+import { getBatch, resolveFileUrl } from "@/lib/api";
+import { RedownloadDialog } from "@/components/redownload-dialog";
 import {
   formatCustomDateRangeLabel,
   formatExactTimestamp,
@@ -122,7 +126,8 @@ interface HistoryPanelProps {
   onRefresh: () => void;
   onDownloadJob: (job: JobResponse) => void;
   onDownloadBatchZip: (batch: HistoryBatchSummary) => void;
-  onRedownloadBatch: (batch: HistoryBatchSummary) => void;
+  onQueueVideo: (request: DownloadRequest) => Promise<void>;
+  onQueuePlaylist: (request: BatchDownloadRequest) => Promise<void>;
   onRetryJob: (jobId: string) => void;
   onDeleteJobs: (jobIds: string[], title?: string) => Promise<boolean>;
 }
@@ -226,7 +231,8 @@ export function HistoryPanel({
   onRefresh,
   onDownloadJob,
   onDownloadBatchZip,
-  onRedownloadBatch,
+  onQueueVideo,
+  onQueuePlaylist,
   onRetryJob,
   onDeleteJobs,
 }: HistoryPanelProps) {
@@ -253,7 +259,56 @@ export function HistoryPanel({
   const [draftFrom, setDraftFrom] = React.useState(customDateFrom);
   const [draftTo, setDraftTo] = React.useState(customDateTo);
   const selection = useHistorySelection(entries, filterResetKey);
-  const selectionDisabled = isLoading || isDeletingHistory || Boolean(error);
+  const [review, setReview] = React.useState<{
+    jobs: JobResponse[];
+    playlistUrl?: string;
+  } | null>(null);
+  const [loadingReview, setLoadingReview] = React.useState(false);
+  const selectionDisabled = isLoading || isDeletingHistory || loadingReview || Boolean(error);
+
+  const openReview = async (batch?: HistoryBatchSummary) => {
+    setLoadingReview(true);
+    try {
+      if (batch) {
+        const playlistUrl = resolveYouTubePlaylistUrl(batch.source_url, batch.playlist_id);
+        if (!playlistUrl) throw new Error("This playlist has no source URL.");
+        const { jobs } = await getBatch(batch.id);
+        if (!jobs.length) throw new Error("This playlist no longer has any tracks.");
+        setReview({ jobs, playlistUrl });
+        return;
+      }
+
+      const ids = selection.selected;
+      const jobs: JobResponse[] = [];
+      for (const entry of entries) {
+        if (entry.kind === "single") {
+          if (ids.has(entry.job.id)) jobs.push(entry.job);
+          continue;
+        }
+        const wanted = entry.matched_job_ids.filter((id) => ids.has(id));
+        if (!wanted.length) continue;
+        const visible = entry.jobs.filter((job) => ids.has(job.id));
+        if (visible.length === wanted.length) {
+          jobs.push(...visible);
+        } else {
+          const full = await getBatch(entry.batch.id);
+          for (const job of full.jobs) {
+            if (ids.has(job.id)) jobs.push(job);
+          }
+        }
+      }
+      if (!jobs.length || jobs.length !== ids.size) {
+        throw new Error("History changed. Refresh and select the videos again.");
+      }
+      setReview({ jobs });
+    } catch (error) {
+      toast.error("Cannot load downloads", {
+        description: error instanceof Error ? error.message : "Refresh History and try again.",
+      });
+    } finally {
+      setLoadingReview(false);
+    }
+  };
   const [pendingDelete, setPendingDelete] = React.useState<
     JobResponse | "selection" | null
   >(null);
@@ -955,15 +1010,29 @@ export function HistoryPanel({
           <span role="status" className="text-sm font-medium tabular-nums">
             {selection.selected.size} selected
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
               variant="ghost"
               size="sm"
-              disabled={isDeletingHistory}
+              disabled={isDeletingHistory || loadingReview}
               onClick={() => selection.setPageChecked(false)}
             >
               Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={selectionDisabled}
+              onClick={() => void openReview()}
+            >
+              {loadingReview ? (
+                <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+              ) : (
+                <RotateCcw aria-hidden="true" className="size-3.5" />
+              )}
+              Re-download
             </Button>
             <Button
               type="button"
@@ -1268,8 +1337,8 @@ export function HistoryPanel({
                               type="button"
                               variant="outline"
                               size="xs"
-                              disabled={isBatchBusy}
-                              onClick={() => onRedownloadBatch(batch)}
+                              disabled={isBatchBusy || selectionDisabled}
+                              onClick={() => void openReview(batch)}
                               aria-label={`Re-download all tracks in ${batch.title}`}
                               className="gap-1"
                             >
@@ -1458,6 +1527,21 @@ export function HistoryPanel({
           </div>
         ) : null}
       </div>
+
+      {review ? (
+        <RedownloadDialog
+          jobs={review.jobs}
+          playlistUrl={review.playlistUrl}
+          onQueueVideo={onQueueVideo}
+          onQueuePlaylist={onQueuePlaylist}
+          onAccepted={(partialIds) => {
+            if (partialIds) selection.setChecked(partialIds, false);
+            else selection.setPageChecked(false);
+            onRefresh();
+          }}
+          onClose={() => setReview(null)}
+        />
+      ) : null}
 
       <AlertDialog
         open={pendingDelete !== null}
