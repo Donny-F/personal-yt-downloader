@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.schemas import InfoRequest, InfoResponse
 from app.services.media_cache import get_or_fetch_playlist_info, get_or_fetch_video_info
+from app.services.retries import explain_failure
 from app.services.youtube import (
     InvalidYouTubeUrlError,
     LivestreamNotSupportedError,
@@ -56,4 +57,4 @@ async def inspect_url(
     except LivestreamNotSupportedError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except YouTubeExtractionError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=502, detail=explain_failure(str(exc)).message) from exc

@@ -201,6 +201,30 @@ async def test_info_video_caching_refresh_and_errors(
     assert r_live.status_code == 422
 
 
+@pytest.mark.parametrize(
+    ("endpoint", "link"),
+    [
+        ("info", "https://youtu.be/vid00000001"),
+        ("downloads", "https://youtu.be/vid00000001"),
+        ("batches", "https://www.youtube.com/playlist?list=PLtest123456"),
+    ],
+)
+async def test_metadata_errors_explain_bot_check_without_technical_details(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, endpoint: str, link: str
+) -> None:
+    blocked = Mock(side_effect=youtube.YouTubeExtractionError(
+        "ERROR: Sign in to confirm you're not a bot. Use --cookies-from-browser"
+    ))
+    monkeypatch.setattr(youtube, "fetch_video_info", blocked)
+    monkeypatch.setattr(youtube, "fetch_playlist_info", blocked)
+    response = await client.post(
+        f"/api/v1/{endpoint}",
+        json={"link": link, "option": {"type": "mp3", "quality": "128kbps"}},
+    )
+    assert response.status_code == 502
+    assert response.json()["detail"] == "YouTube wants to check that you’re not a bot."
+
+
 @pytest.mark.asyncio
 async def test_info_playlist_mode(
     client: httpx.AsyncClient,
@@ -491,7 +515,7 @@ async def test_download_403_exhausts_backoff_then_manual_retry_starts_fresh(
 
     failed = await _wait_for_job_terminal(client, job_id)
     assert failed["status"] == "failed"
-    assert "403" in failed["error_message"]
+    assert failed["error_message"] == "YouTube didn’t let us download this video."
     _assert_not_retrying(failed)
     assert retry_download.call_count == 6
 
@@ -536,13 +560,13 @@ async def test_download_recovers_from_timeout_and_server_error(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "reason",
+    ("reason", "expected"),
     [
-        "Private video. Sign in if you've been granted access to this video.",
-        "Sign in to confirm your age",
-        "This video has been deleted",
-        "Sign in to confirm you're not a bot",
-        "This video is not available in your country",
+        ("Private video. Sign in if you've been granted access to this video.", "private"),
+        ("Sign in to confirm your age", "age"),
+        ("This video has been deleted", "no longer available"),
+        ("This video is not available in your country", "region"),
+        ("Sign in to watch this video", "sign in"),
     ],
 )
 async def test_download_permanent_restriction_overrides_403(
@@ -550,14 +574,56 @@ async def test_download_permanent_restriction_overrides_403(
     monkeypatch: pytest.MonkeyPatch,
     retry_download: Mock,
     reason: str,
+    expected: str,
 ) -> None:
     monkeypatch.setattr(worker, "RETRY_DELAYS", (0, 0, 0, 0, 0))
     retry_download.side_effect = youtube.YouTubeExtractionError(f"HTTP Error 403: {reason}")
     failed = await _wait_for_job_terminal(client, await _start_retry_download(client))
     assert failed["status"] == "failed"
-    assert reason in failed["error_message"]
+    assert expected in failed["error_message"]
+    assert "HTTP" not in failed["error_message"]
     _assert_not_retrying(failed)
     assert retry_download.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("detail", "message"),
+    [
+        (
+            (
+                "Download failed: ERROR: [youtube] Y2sPI0Glyck: Sign in to confirm you’re not a bot. "
+                "This helps protect our community. Use --cookies-from-browser or --cookies "
+                "for the authentication. See https://github.com/yt-dlp/yt-dlp/wiki/FAQ"
+            ),
+            "YouTube wants to check that you’re not a bot.",
+        ),
+        (
+            "ERROR: [youtube] Something went wrong while fetching player data",
+            "We couldn’t get the video from YouTube this time.",
+        ),
+    ],
+)
+async def test_download_explains_retries_and_final_failure(
+    client: httpx.AsyncClient,
+    retry_download: Mock,
+    retry_waits: asyncio.Queue[tuple[float, asyncio.Future[None]]],
+    detail: str,
+    message: str,
+) -> None:
+    retry_download.side_effect = youtube.YouTubeExtractionError(detail)
+    job_id = await _start_retry_download(client)
+    for attempt in range(1, 6):
+        _, resume = await asyncio.wait_for(retry_waits.get(), timeout=3)
+        job = (await client.get(f"/api/v1/jobs/{job_id}")).json()
+        assert job["stage"] == "retrying"
+        assert job["retry_attempt"] == attempt
+        assert job["error_message"] == message
+        resume.set_result(None)
+
+    failed = await _wait_for_job_terminal(client, job_id)
+    assert failed["status"] == "failed"
+    assert failed["error_message"] == message
+    assert retry_download.call_count == 6
 
 
 @pytest.mark.asyncio

@@ -17,6 +17,7 @@ from app.schemas import DownloadRequest, JobResponse
 from app.services.events import event_broker
 from app.services.file_stream import TrackedFileResponse
 from app.services.media_cache import ensure_utc, get_or_fetch_video_info
+from app.services.retries import explain_failure
 from app.services.worker import (
     ACTIVE_JOB_STATUSES,
     TERMINAL_JOB_STATUSES,
@@ -59,7 +60,7 @@ async def create_download(
     except LivestreamNotSupportedError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except YouTubeExtractionError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=502, detail=explain_failure(str(exc)).message) from exc
 
     try:
         if payload.option.type == "mp3":

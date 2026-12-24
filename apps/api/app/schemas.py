@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field
 
-from app.services.retries import RETRY_DELAYS
+from app.services.retries import RETRY_DELAYS, explain_failure
 
 
 def _ensure_utc_datetime(value: datetime) -> datetime:
@@ -163,6 +163,12 @@ class JobResponse(BaseModel):
         not_expired = expires is None or expires > now
         file_available = job.status == "completed" and file_exists and not_expired
         download_url = f"/api/v1/jobs/{job.id}/file" if file_available else None
+        # Older history entries contain yt-dlp diagnostics rather than display text.
+        error_message = job.error_message
+        if error_message and error_message.startswith(
+            ("Download failed:", "Failed to fetch video info:", "ERROR:")
+        ):
+            error_message = explain_failure(error_message).message
 
         expired_reason: ExpiredReason | None = None
         if job.status == "completed" and not file_available:
@@ -198,7 +204,7 @@ class JobResponse(BaseModel):
             download_url=download_url,
             file_available=file_available,
             cache_hit=job.cache_hit,
-            error_message=job.error_message,
+            error_message=error_message,
             expired_reason=expired_reason,
             expires_at=expires,
             created_at=job.created_at,

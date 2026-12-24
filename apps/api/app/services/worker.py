@@ -22,7 +22,7 @@ from app.schemas import BatchResponse, JobResponse
 from app.services import youtube
 from app.services.events import event_broker
 from app.services.media_cache import ensure_utc, get_or_fetch_video_info
-from app.services.retries import RETRY_DELAYS, is_transient_failure
+from app.services.retries import RETRY_DELAYS, explain_failure
 from app.services.youtube import (
     JobCancelledError,
     build_download_filename,
@@ -621,10 +621,13 @@ class WorkerManager:
         attempt = job.retry_attempt or 0
         now = utcnow()
         deadline = None
+        failure = explain_failure(
+            str(error), download=isinstance(error, youtube.YouTubeExtractionError)
+        )
         if (
             attempt < len(RETRY_DELAYS)
             and not isinstance(error, youtube.ConversionError)
-            and is_transient_failure(error)
+            and (failure.retryable or isinstance(error, (TimeoutError, ConnectionError)))
         ):
             deadline = now + timedelta(seconds=RETRY_DELAYS[attempt])
 
@@ -640,7 +643,7 @@ class WorkerManager:
                 progress=0.0 if deadline else job.progress,
                 speed_bps=None,
                 eta_seconds=None,
-                error_message=None if deadline else str(error),
+                error_message=failure.message,
                 updated_at=now,
             )
         )

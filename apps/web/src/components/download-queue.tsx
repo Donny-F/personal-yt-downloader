@@ -591,10 +591,12 @@ function JobRow({
           </div>
         </div>
 
-        {job.status === "failed" && job.error_message ? (
+        {(job.status === "failed" || retryDeadline != null) && job.error_message ? (
           <p
-            role="alert"
-            className="flex items-start gap-1.5 text-xs text-destructive"
+            role={job.status === "failed" ? "alert" : "status"}
+            className={`flex items-start gap-1.5 text-xs ${
+              job.status === "failed" ? "text-destructive" : "text-muted-foreground"
+            }`}
           >
             <AlertCircle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
             <span>{job.error_message}</span>
