@@ -225,6 +225,8 @@ async def retry_job(
 
     job.status = "queued"
     job.stage = "queued"
+    job.retry_attempt = None
+    job.retry_at = None
     job.progress = 0.0
     job.speed_bps = None
     job.eta_seconds = None

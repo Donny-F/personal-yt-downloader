@@ -39,6 +39,7 @@ import {
   formatQualityDisplay,
   formatRemainingTtl,
   formatStageLabel,
+  parseIsoTimestampMs,
   resolveYouTubePlaylistUrl,
   resolveYouTubeVideoUrl,
 } from "@/lib/format";
@@ -201,6 +202,36 @@ function BatchStatusBadge({ status }: { status: BatchStatus }) {
   }
 }
 
+function RetryCountdown({
+  deadline,
+  attempt,
+  limit,
+}: {
+  deadline: number;
+  attempt: number;
+  limit: number;
+}) {
+  const [now, setNow] = React.useState(Date.now);
+  const seconds = Math.ceil((deadline - now) / 1000);
+
+  React.useEffect(() => {
+    const remaining = deadline - now;
+    if (remaining <= 0) return;
+    const nextTick = now + (remaining % 1000 || 1000);
+    const timer = window.setTimeout(
+      () => setNow(Date.now()),
+      Math.max(1, nextTick - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [deadline, now]);
+
+  return (
+    <span role="timer" className="tabular-nums">
+      {seconds > 0 ? `Retrying in ${seconds}s` : "Retrying"} ({attempt}/{limit})
+    </span>
+  );
+}
+
 function JobRow({
   job,
   nowMs,
@@ -246,8 +277,21 @@ function JobRow({
   const expiredReasonText = isExpiredCompleted
     ? formatExpiredReason(job.expired_reason, Boolean(ttl?.expired))
     : null;
+  const retryDeadline =
+    job.status === "queued" && job.stage === "retrying"
+      ? parseIsoTimestampMs(job.retry_at)
+      : null;
   const stageText =
-    expiredReasonText ?? formatStageLabel(job.stage, job.status);
+    retryDeadline != null && job.retry_attempt != null ? (
+      <RetryCountdown
+        key={retryDeadline}
+        deadline={retryDeadline}
+        attempt={job.retry_attempt}
+        limit={job.retry_limit}
+      />
+    ) : (
+      expiredReasonText ?? formatStageLabel(job.stage, job.status)
+    );
 
   return (
     <div

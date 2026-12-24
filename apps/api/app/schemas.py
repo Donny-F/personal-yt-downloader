@@ -6,6 +6,8 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field
 
+from app.services.retries import RETRY_DELAYS
+
 
 def _ensure_utc_datetime(value: datetime) -> datetime:
     """Attach UTC to naive datetimes (e.g. SQLite reads) and normalize aware ones to UTC."""
@@ -135,6 +137,9 @@ class JobResponse(BaseModel):
     progress: float
     speed_bps: float | None = None
     eta_seconds: int | None = None
+    retry_attempt: int | None = None
+    retry_at: UtcDatetime | None = None
+    retry_limit: int = len(RETRY_DELAYS)
     file_name: str | None = None
     file_size: int | None = None
     download_url: str | None = None
@@ -183,6 +188,8 @@ class JobResponse(BaseModel):
             matched_quality=job.matched_quality,
             status=job.status,  # type: ignore[arg-type]
             stage=job.stage,
+            retry_attempt=job.retry_attempt if job.stage == "retrying" else None,
+            retry_at=job.retry_at if job.stage == "retrying" else None,
             progress=round(float(job.progress or 0.0), 1),
             speed_bps=job.speed_bps,
             eta_seconds=job.eta_seconds,

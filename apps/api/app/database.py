@@ -4,7 +4,9 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import event, inspect, text
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy import Column, DateTime, Integer, event, inspect, text
 from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -103,6 +105,12 @@ def ensure_schema_columns(connection: Connection) -> None:
     tables = set(inspector.get_table_names())
     if "jobs" in tables:
         job_columns = {col["name"] for col in inspector.get_columns("jobs")}
+        if not {"retry_attempt", "retry_at"} <= job_columns:
+            operations = Operations(MigrationContext.configure(connection))
+            if "retry_attempt" not in job_columns:
+                operations.add_column("jobs", Column("retry_attempt", Integer()))
+            if "retry_at" not in job_columns:
+                operations.add_column("jobs", Column("retry_at", DateTime(timezone=True)))
         if "expired_reason" not in job_columns:
             connection.execute(text("ALTER TABLE jobs ADD COLUMN expired_reason VARCHAR(32)"))
         if "deleted_at" not in job_columns:

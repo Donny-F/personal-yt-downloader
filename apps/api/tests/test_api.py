@@ -7,7 +7,9 @@ import threading
 import zipfile
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -20,7 +22,7 @@ from app.schemas import (
     PlaylistInfoResponse,
     VideoInfoResponse,
 )
-from app.services import youtube
+from app.services import worker, youtube
 from app.services.worker import worker_manager
 
 
@@ -405,6 +407,219 @@ async def test_cancel_and_retry_job(
     done = await _wait_for_job_terminal(client, job_id)
     assert done["status"] == "completed"
     assert done["file_available"] is True
+
+
+@pytest.fixture
+def retry_download(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    monkeypatch.setattr(youtube, "fetch_video_info", lambda _url: _sample_video_info())
+    download = Mock()
+    monkeypatch.setattr(youtube, "download_and_convert", download)
+    return download
+
+
+@pytest.fixture
+def retry_waits(monkeypatch: pytest.MonkeyPatch) -> asyncio.Queue[tuple[float, asyncio.Future[None]]]:
+    """Pause each retry until the test releases it, without changing asyncio for the app."""
+    waits: asyncio.Queue[tuple[float, asyncio.Future[None]]] = asyncio.Queue()
+
+    async def sleep(delay: float) -> None:
+        # Scheduling subtracts DB commit time from the delay. Leave cleanup sleeps alone.
+        if delay > max(worker.RETRY_DELAYS):
+            await asyncio.sleep(delay)
+            return
+        resume = asyncio.get_running_loop().create_future()
+        waits.put_nowait((delay, resume))
+        await resume
+
+    worker_asyncio = SimpleNamespace(**vars(asyncio))
+    worker_asyncio.sleep = sleep
+    monkeypatch.setattr(worker, "asyncio", worker_asyncio)
+    return waits
+
+
+async def _start_retry_download(client: httpx.AsyncClient) -> str:
+    response = await client.post(
+        "/api/v1/downloads",
+        json={
+            "link": _sample_video_info().url,
+            "option": {"type": "mp3", "quality": "128kbps"},
+        },
+    )
+    assert response.status_code == 200
+    return response.json()["id"]
+
+
+def _successful_download(**kwargs: Any) -> Path:
+    output: Path = kwargs["output_path"]
+    output.write_bytes(b"downloaded")
+    return output
+
+
+def _assert_not_retrying(job: dict[str, Any]) -> None:
+    assert job["stage"] != "retrying"
+    assert job["retry_attempt"] is None
+    assert job["retry_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_download_403_exhausts_backoff_then_manual_retry_starts_fresh(
+    client: httpx.AsyncClient,
+    retry_download: Mock,
+    retry_waits: asyncio.Queue[tuple[float, asyncio.Future[None]]],
+) -> None:
+    error = "ERROR: unable to download video data: HTTP Error 403: Forbidden"
+    retry_download.side_effect = youtube.YouTubeExtractionError(error)
+    before = utcnow()
+    job_id = await _start_retry_download(client)
+    path = f"/api/v1/jobs/{job_id}"
+
+    for attempt, seconds in enumerate((5, 7, 10, 20, 30), start=1):
+        delay, resume = await asyncio.wait_for(retry_waits.get(), timeout=3)
+        assert 0 < delay <= seconds
+        assert retry_download.call_count == attempt
+        waiting = (await client.get(path)).json()
+        assert waiting["status"] == "queued"
+        assert waiting["stage"] == "retrying"
+        assert waiting["retry_attempt"] == attempt
+        assert waiting["retry_limit"] == 5
+        retry_at = _assert_utc_iso_timestamp(waiting["retry_at"])
+        scheduled = _assert_utc_iso_timestamp(waiting["updated_at"])
+        assert before <= scheduled <= utcnow()
+        assert retry_at - scheduled == timedelta(seconds=seconds)
+        before = utcnow()
+        resume.set_result(None)
+
+    failed = await _wait_for_job_terminal(client, job_id)
+    assert failed["status"] == "failed"
+    assert "403" in failed["error_message"]
+    _assert_not_retrying(failed)
+    assert retry_download.call_count == 6
+
+    manual = await client.post(f"{path}/retry")
+    assert manual.status_code == 200
+    _assert_not_retrying(manual.json())
+    delay, resume = await asyncio.wait_for(retry_waits.get(), timeout=3)
+    assert 0 < delay <= 5
+    assert (await client.get(path)).json()["retry_attempt"] == 1
+    retry_download.side_effect = _successful_download
+    resume.set_result(None)
+    done = await _wait_for_job_terminal(client, job_id)
+    assert done["status"] == "completed"
+    assert done["error_message"] is None
+    _assert_not_retrying(done)
+    assert retry_download.call_count == 8
+
+
+@pytest.mark.asyncio
+async def test_download_recovers_from_timeout_and_server_error(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, retry_download: Mock
+) -> None:
+    monkeypatch.setattr(worker, "RETRY_DELAYS", (0, 0, 0, 0, 0))
+    errors = [
+        youtube.YouTubeExtractionError("The read operation timed out"),
+        youtube.YouTubeExtractionError("HTTP Error 503: Service Unavailable"),
+    ]
+
+    def download(**kwargs: Any) -> Path:
+        if errors:
+            raise errors.pop(0)
+        return _successful_download(**kwargs)
+
+    retry_download.side_effect = download
+    done = await _wait_for_job_terminal(client, await _start_retry_download(client))
+    assert done["status"] == "completed"
+    assert done["file_available"] is True
+    assert done["error_message"] is None
+    _assert_not_retrying(done)
+    assert retry_download.call_count == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "Private video. Sign in if you've been granted access to this video.",
+        "Sign in to confirm your age",
+        "This video has been deleted",
+        "Sign in to confirm you're not a bot",
+        "This video is not available in your country",
+    ],
+)
+async def test_download_permanent_restriction_overrides_403(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    retry_download: Mock,
+    reason: str,
+) -> None:
+    monkeypatch.setattr(worker, "RETRY_DELAYS", (0, 0, 0, 0, 0))
+    retry_download.side_effect = youtube.YouTubeExtractionError(f"HTTP Error 403: {reason}")
+    failed = await _wait_for_job_terminal(client, await _start_retry_download(client))
+    assert failed["status"] == "failed"
+    assert reason in failed["error_message"]
+    _assert_not_retrying(failed)
+    assert retry_download.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_cancel_job_waiting_for_retry(
+    client: httpx.AsyncClient,
+    retry_download: Mock,
+    retry_waits: asyncio.Queue[tuple[float, asyncio.Future[None]]],
+) -> None:
+    retry_download.side_effect = youtube.YouTubeExtractionError("HTTP Error 403: Forbidden")
+    job_id = await _start_retry_download(client)
+    _, resume = await asyncio.wait_for(retry_waits.get(), timeout=3)
+    path = f"/api/v1/jobs/{job_id}"
+    cancelled = await client.post(f"{path}/cancel")
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "cancelled"
+    _assert_not_retrying(cancelled.json())
+    if not resume.done():
+        resume.set_result(None)
+    retry_download.side_effect = _successful_download
+    assert (await client.post(f"{path}/retry")).status_code == 200
+    done = await _wait_for_job_terminal(client, job_id)
+    assert done["status"] == "completed"
+    assert retry_download.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_batch_retry_waits_free_worker_slots_and_can_be_cancelled(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    retry_download: Mock,
+    retry_waits: asyncio.Queue[tuple[float, asyncio.Future[None]]],
+) -> None:
+    playlist = _sample_playlist_info()
+    monkeypatch.setattr(youtube, "fetch_playlist_info", lambda _url: playlist)
+    retry_download.side_effect = youtube.YouTubeExtractionError("HTTP Error 403: Forbidden")
+    batch = await client.post(
+        "/api/v1/batches",
+        json={"link": playlist.url, "option": {"type": "mp3", "quality": "128kbps"}},
+    )
+    assert batch.status_code == 200
+    path = f"/api/v1/batches/{batch.json()['id']}"
+    waits = [await asyncio.wait_for(retry_waits.get(), timeout=3) for _ in playlist.entries]
+    snapshot = (await client.get(path)).json()
+    assert snapshot["failed_items"] == 0
+    assert [job["stage"] for job in snapshot["jobs"]] == ["retrying", "retrying"]
+
+    # Both workers have seen a failure; an unrelated download must still make progress.
+    retry_download.side_effect = _successful_download
+    other = await _wait_for_job_terminal(client, await _start_retry_download(client))
+    assert other["status"] == "completed"
+
+    cancelled = await client.post(f"{path}/cancel")
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "cancelled"
+    for job in cancelled.json()["jobs"]:
+        assert job["status"] == "cancelled"
+        _assert_not_retrying(job)
+    for _, resume in waits:
+        if not resume.done():
+            resume.set_result(None)
+    assert (await client.get(path)).json()["status"] == "cancelled"
+    assert retry_download.call_count == 3
 
 
 @pytest.mark.asyncio

@@ -114,6 +114,9 @@ export interface JobResponse {
   matched_quality: string | null;
   status: JobStatus;
   stage: string;
+  retry_at: string | null;
+  retry_attempt: number | null;
+  retry_limit: number;
   progress: number;
   speed_bps: number | null;
   eta_seconds: number | null;
