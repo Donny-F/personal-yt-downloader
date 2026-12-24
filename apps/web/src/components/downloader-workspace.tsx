@@ -20,7 +20,6 @@ import {
   checkHealth,
   createBatch,
   createDownload,
-  deleteHistoryItem,
   fetchMediaInfo,
   getBatch,
   getHistory,
@@ -29,12 +28,12 @@ import {
   isTerminalBatchStatus,
   isTerminalJobStatus,
   resolveFileUrl,
-  restoreHistoryItem,
   retryFailedBatchJobs,
   retryJob,
   subscribeBatchEvents,
   subscribeJobEvents,
   triggerBrowserDownload,
+  updateHistoryItems,
   type HealthResponse,
 } from "@/lib/api";
 import {
@@ -100,58 +99,6 @@ function updateJobInHistoryEntries(
   return changed ? next : entries;
 }
 
-function removeJobFromHistoryEntries(
-  entries: HistoryEntry[],
-  jobId: string,
-): { entries: HistoryEntry[]; removedEntry: boolean; removedJob: boolean } {
-  let removedEntry = false;
-  let removedJob = false;
-  const next: HistoryEntry[] = [];
-
-  for (const entry of entries) {
-    if (entry.kind === "single") {
-      if (entry.job.id === jobId) {
-        removedEntry = true;
-        removedJob = true;
-        continue;
-      }
-      next.push(entry);
-      continue;
-    }
-
-    const hadJob = entry.jobs.some((job) => job.id === jobId);
-    if (!hadJob) {
-      next.push(entry);
-      continue;
-    }
-
-    removedJob = true;
-    const filteredJobs = entry.jobs.filter((job) => job.id !== jobId);
-    const nextMatchedCount = Math.max(0, entry.matched_count - 1);
-    const nextTotalItems = Math.max(0, entry.batch.total_items - 1);
-    if (nextMatchedCount === 0) {
-      removedEntry = true;
-      continue;
-    }
-    next.push({
-      ...entry,
-      jobs: filteredJobs,
-      matched_count: nextMatchedCount,
-      has_more_jobs: filteredJobs.length < nextMatchedCount,
-      batch: {
-        ...entry.batch,
-        total_items: nextTotalItems,
-      },
-    });
-  }
-
-  return {
-    entries: removedJob ? next : entries,
-    removedEntry,
-    removedJob,
-  };
-}
-
 function applyJobSyncToHistoryEntries(
   entries: HistoryEntry[],
   updatedJobs: Map<string, JobResponse>,
@@ -184,13 +131,14 @@ function applyJobSyncToHistoryEntries(
       continue;
     }
 
-    let batchChanged = false;
+    const matchedIds = missingJobIds.size
+      ? entry.matched_job_ids.filter((id) => !missingJobIds.has(id))
+      : entry.matched_job_ids;
+    const removedFromBatch = entry.matched_job_ids.length - matchedIds.length;
+    let batchChanged = removedFromBatch > 0;
     const nextJobs: JobResponse[] = [];
-    let removedFromBatch = 0;
     for (const existing of entry.jobs) {
       if (missingJobIds.has(existing.id)) {
-        batchChanged = true;
-        removedFromBatch += 1;
         continue;
       }
       const fresh = updatedJobs.get(existing.id);
@@ -216,13 +164,18 @@ function applyJobSyncToHistoryEntries(
     }
 
     changed = true;
-    const nextMatched = Math.max(0, entry.matched_count - removedFromBatch);
+    const nextMatched = matchedIds.length;
     if (nextMatched === 0) {
       continue;
     }
     next.push({
       ...entry,
       jobs: nextJobs,
+      batch: {
+        ...entry.batch,
+        total_items: entry.batch.total_items - removedFromBatch,
+      },
+      matched_job_ids: matchedIds,
       matched_count: nextMatched,
       has_more_jobs: nextJobs.length < nextMatched,
     });
@@ -349,6 +302,7 @@ export function DownloaderWorkspace() {
   const [historyTotal, setHistoryTotal] = React.useState(0);
   const [historyTotalJobs, setHistoryTotalJobs] = React.useState(0);
   const [historyOffset, setHistoryOffset] = React.useState(0);
+  const [isDeletingHistory, setIsDeletingHistory] = React.useState(false);
   const [historySearch, setHistorySearch] = React.useState("");
   const [debouncedHistorySearch, setDebouncedHistorySearch] =
     React.useState("");
@@ -467,12 +421,14 @@ export function DownloaderWorkspace() {
 
   // Debounce history search input
   React.useEffect(() => {
+    if (historySearch === debouncedHistorySearch) return;
     const timer = setTimeout(() => {
+      setIsHistoryLoading(true);
       setDebouncedHistorySearch(historySearch);
       setHistoryOffset(0);
     }, 250);
     return () => clearTimeout(timer);
-  }, [historySearch]);
+  }, [historySearch, debouncedHistorySearch]);
 
   const triggerHistoryRefresh = React.useCallback((showSpinner = false) => {
     if (showSpinner) {
@@ -1728,8 +1684,8 @@ export function DownloaderWorkspace() {
           closeJobStream(job.id);
           updatePersonalQueue((prev) => removeTrackedJob(prev, job.id));
           setQueueJobs((prev) => prev.filter((item) => item.id !== job.id));
-          setHistoryEntries(
-            (prev) => removeJobFromHistoryEntries(prev, job.id).entries,
+          setHistoryEntries((prev) =>
+            applyJobSyncToHistoryEntries(prev, new Map(), new Set([job.id])),
           );
           toast.error("Download not found", {
             description: `"${job.title}" was already deleted from history.`,
@@ -1866,94 +1822,89 @@ export function DownloaderWorkspace() {
     updatePersonalQueue,
   ]);
 
-  // Delete job from persistent history (soft-delete with a 15-second undo window)
-  const handleDeleteHistoryJob = React.useCallback(
-    async (job: JobResponse) => {
-      const jobId = job.id;
-      setJobBusy(jobId, true);
-      try {
-        await deleteHistoryItem(jobId);
-        closeJobStream(jobId);
-        updatePersonalQueue((prev) => removeTrackedJob(prev, jobId));
-        setQueueJobs((prev) => prev.filter((item) => item.id !== jobId));
-        setBatches((prev) =>
-          prev.map((batch) =>
-            batch.jobs.some((j) => j.id === jobId)
+  const handleDeleteHistoryJobs = async (jobIds: string[], title?: string) => {
+    setIsDeletingHistory(true);
+    try {
+      const result = await updateHistoryItems("bulk-delete", jobIds);
+      const removed = new Set(result.job_ids);
+      const removedBatches = new Set(
+        batches
+          .filter(
+            (batch) =>
+              batch.jobs.length > 0 &&
+              batch.jobs.every((job) => removed.has(job.id)),
+          )
+          .map((batch) => batch.id),
+      );
+      removed.forEach((id) => closeJobStream(id));
+      removedBatches.forEach((id) => closeBatchStream(id));
+      updatePersonalQueue((prev) =>
+        removeTrackedItems(prev, removed, removedBatches),
+      );
+      setQueueJobs((prev) => prev.filter((job) => !removed.has(job.id)));
+      setBatches((prev) =>
+        prev
+          .filter((batch) => !removedBatches.has(batch.id))
+          .map((batch) =>
+            batch.jobs.some((job) => removed.has(job.id))
               ? {
                   ...batch,
-                  jobs: batch.jobs.filter((j) => j.id !== jobId),
+                  jobs: batch.jobs.filter((job) => !removed.has(job.id)),
                 }
               : batch,
           ),
-        );
-        const deletionPreview = removeJobFromHistoryEntries(
-          historyEntriesRef.current,
-          jobId,
-        );
-        setHistoryEntries(
-          (prev) => removeJobFromHistoryEntries(prev, jobId).entries,
-        );
-        if (deletionPreview.removedEntry) {
-          setHistoryTotal((prev) => Math.max(0, prev - 1));
-        }
-        if (deletionPreview.removedJob) {
-          setHistoryTotalJobs((prev) => Math.max(0, prev - 1));
-        }
+      );
+      setHistoryEntries((prev) =>
+        applyJobSyncToHistoryEntries(prev, new Map(), removed),
+      );
 
-        const undoToastId = toast.success("Removed from download history", {
-          description: job.title,
-          duration: 15_000,
-          action: (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              className="ml-1 shrink-0 gap-1 rounded-full border-status-success/40 bg-status-success/15 px-2.5 text-status-success shadow-xs transition-colors hover:bg-status-success/25 hover:text-status-success"
-              onClick={() => {
-                toast.dismiss(undoToastId);
-                void (async () => {
-                  try {
-                    await restoreHistoryItem(jobId);
-                    toast.info("Restored to download history", {
-                      description: job.title,
-                    });
-                    announce("Restored item to download history");
-                    triggerHistoryRefresh(false);
-                  } catch (restoreError) {
-                    toast.error("Could not restore history item", {
-                      description: getErrorMessage(
-                        restoreError,
-                        "The undo window may have expired.",
-                      ),
-                    });
-                    triggerHistoryRefresh(false);
-                  }
-                })();
-              }}
-            >
-              <RotateCcw aria-hidden="true" className="size-3" />
-              Undo
-            </Button>
-          ),
-        });
-        announce("Removed item from download history");
-        triggerHistoryRefresh(false);
-      } catch (error) {
-        toast.error("Could not delete history item", {
-          description: getErrorMessage(error, "Delete request failed."),
-        });
-      } finally {
-        setJobBusy(jobId, false);
-      }
-    },
-    [
-      announce,
-      closeJobStream,
-      setJobBusy,
-      triggerHistoryRefresh,
-      updatePersonalQueue,
-    ],
-  );
+      const count = `${removed.size} ${removed.size === 1 ? "item" : "items"}`;
+      const message = `Removed ${count} from download history`;
+      const undoToastId = toast.success(message, {
+        description: title,
+        duration: result.undo_window_seconds * 1000,
+        action: (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            className="ml-1 shrink-0 gap-1 rounded-full border-status-success/40 bg-status-success/15 px-2.5 text-status-success shadow-xs transition-colors hover:bg-status-success/25 hover:text-status-success"
+            onClick={async () => {
+              toast.dismiss(undoToastId);
+              try {
+                await updateHistoryItems("bulk-restore", result.job_ids);
+                const restored = `Restored ${count} to download history`;
+                toast.info(restored, { description: title });
+                announce(restored);
+              } catch (error) {
+                toast.error("Could not restore selection", {
+                  description: getErrorMessage(
+                    error,
+                    "The undo window may have expired.",
+                  ),
+                });
+              } finally {
+                triggerHistoryRefresh(false);
+              }
+            }}
+          >
+            <RotateCcw aria-hidden="true" className="size-3" />
+            Undo
+          </Button>
+        ),
+      });
+      announce(message);
+      return true;
+    } catch (error) {
+      toast.error("Could not remove selection from history", {
+        description: getErrorMessage(error, "Delete request failed."),
+      });
+      return false;
+    } finally {
+      setIsDeletingHistory(false);
+      triggerHistoryRefresh(false);
+    }
+  };
 
   const handleMediaTypeFilterChange = React.useCallback((value: string) => {
     setIsHistoryLoading(true);
@@ -2216,7 +2167,7 @@ export function DownloaderWorkspace() {
           datePreset={historyDatePreset}
           customDateFrom={historyCustomFrom}
           customDateTo={historyCustomTo}
-          isLoading={isHistoryLoading}
+          isLoading={isHistoryLoading || historySearch !== debouncedHistorySearch}
           error={historyError}
           busyJobIds={busyJobIds}
           busyBatchIds={busyBatchIds}
@@ -2239,7 +2190,8 @@ export function DownloaderWorkspace() {
           onDownloadBatchZip={(batch) => void handleDownloadBatchZip(batch)}
           onRedownloadBatch={(batch) => void handleRedownloadBatch(batch)}
           onRetryJob={(id) => void handleRetryJob(id)}
-          onDeleteJob={(job) => void handleDeleteHistoryJob(job)}
+          onDeleteJobs={handleDeleteHistoryJobs}
+          isDeletingHistory={isDeletingHistory}
         />
       </main>
 

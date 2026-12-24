@@ -187,8 +187,8 @@ def test_grouped_history_queries_compile_for_both_sqlite_and_postgresql() -> Non
 
     from app.models import Batch, Job
     from app.routers.history import (
-        build_batch_preview_jobs_query,
         build_grouped_history_queries,
+        build_history_batch_jobs_query,
     )
 
     filters = [
@@ -201,11 +201,10 @@ def test_grouped_history_queries_compile_for_both_sqlite_and_postgresql() -> Non
         limit=15,
         offset=30,
     )
-    preview_stmt = build_batch_preview_jobs_query(
+    preview_stmt = build_history_batch_jobs_query(
         ["batch1", "batch2"],
         filters,
         needs_batch_join=True,
-        preview_limit=15,
     )
 
     for dialect in (sqlite.dialect(), postgresql.dialect()):
@@ -217,5 +216,6 @@ def test_grouped_history_queries_compile_for_both_sqlite_and_postgresql() -> Non
         assert "GROUP BY" in page_sql
         assert "LIMIT" in page_sql
         assert "OFFSET" in page_sql
-        assert "row_number() OVER" in preview_sql
+        assert "ORDER BY" in preview_sql
+        assert "LIMIT" not in preview_sql
 

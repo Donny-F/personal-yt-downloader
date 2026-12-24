@@ -87,6 +87,7 @@ start.bat -Tui             :: Launch in dev mode with the Turborepo split-pane T
 - **Live Progress & Async Worker Pool** — Runs conversions concurrently (`MAX_CONCURRENT_JOBS=3`) with real-time Server-Sent Events (`/events`) progress updates, cancellation, and one-click retries.
 - **Automatic retries** — Most download errors, including YouTube’s bot check, retry after 5, 7, 10, 20, and 30 seconds. The queue explains what happened next to the countdown. Other downloads continue while you wait. When the countdown ends, the retry gets the next free slot without interrupting active downloads. If several retries are ready, the first to finish its countdown goes first. You can cancel at any time. Retries run while the server is on, even with the browser closed. After five unsuccessful retries, use **Retry** to start again. Private, removed, and age-restricted videos skip automatic retries.
 - **Personal Queue & Shared History** — Each browser/device keeps its own live queue in `localStorage` (synced across tabs and auto-dismissed after download), paired with a searchable, paginated history where expired files can be re-queued in one click.
+- **Bulk history removal** — Select individual downloads, a playlist, or the current page. Playlist selection includes all tracks matching your filters, even those not yet expanded. Changing pages or filters clears the selection. Removing items affects shared history and cancels active downloads. **Undo** restores the selected records together, but does not restart cancelled downloads.
 - **Bounded Disk Cache & Cleanup** — Serves instant cache hits for repeated `(video_id, type, matched_quality)` requests within TTL (default `60` minutes), enforced by configurable disk size/file caps and a background cleanup worker.
 - **Modern UI & LAN Access** — Built with Next.js App Router and `shadcn/ui`, featuring Light/Dark/System themes, live API + FFmpeg health indicators, and automatic LAN routing for phones on the same Wi-Fi.
 
@@ -242,6 +243,8 @@ Interactive Swagger documentation is available at `http://localhost:8000/docs` w
 | `GET` | `/api/v1/history/batches/{id}/jobs` | Paginated, filterable track list inside a playlist history entry (`limit`, `offset`, and matching history filters) |
 | `DELETE` | `/api/v1/history/{id}` | Soft-delete a history entry (restorable for 15 seconds; file purged after the undo window if unreferenced) |
 | `POST` | `/api/v1/history/{id}/restore` | Undo a history deletion while the 15-second undo window is still open |
+| `POST` | `/api/v1/history/bulk-delete` | Remove selected history items (`{"job_ids": [...]}`) together |
+| `POST` | `/api/v1/history/bulk-restore` | Restore selected history items (`{"job_ids": [...]}`) within the undo window |
 
 ### Example Request
 

@@ -62,6 +62,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -105,6 +106,7 @@ interface HistoryPanelProps {
   customDateFrom: string;
   customDateTo: string;
   isLoading: boolean;
+  isDeletingHistory: boolean;
   error: string | null;
   busyJobIds: Set<string>;
   busyBatchIds: Set<string>;
@@ -122,10 +124,78 @@ interface HistoryPanelProps {
   onDownloadBatchZip: (batch: HistoryBatchSummary) => void;
   onRedownloadBatch: (batch: HistoryBatchSummary) => void;
   onRetryJob: (jobId: string) => void;
-  onDeleteJob: (job: JobResponse) => void;
+  onDeleteJobs: (jobIds: string[], title?: string) => Promise<boolean>;
 }
 
 const BATCH_LOAD_MORE_STEP = 25;
+
+const selectionCheckboxClass =
+  "size-5 cursor-pointer sm:size-4 data-[state=indeterminate]:border-primary data-[state=indeterminate]:bg-primary data-[state=indeterminate]:text-primary-foreground data-[state=indeterminate]:[&_svg]:hidden data-[state=indeterminate]:before:h-0.5 data-[state=indeterminate]:before:w-2.5 data-[state=indeterminate]:before:bg-current";
+
+function useHistorySelection(entries: HistoryEntry[], scope: string) {
+  // The preview may contain only a fraction of the matching playlist tracks.
+  const pageIds = React.useMemo(() => {
+    const ids = new Set<string>();
+    for (const entry of entries) {
+      if (entry.kind === "single") {
+        ids.add(entry.job.id);
+      } else {
+        for (const id of entry.matched_job_ids) ids.add(id);
+      }
+    }
+    return ids;
+  }, [entries]);
+  const [selection, setSelection] = React.useState(() => ({
+    scope,
+    ids: new Set<string>(),
+  }));
+  const selected = selection.ids;
+
+  // Drop stale IDs before rendering actions; never auto-select new arrivals.
+  if (selection.scope !== scope) {
+    setSelection({ scope, ids: new Set() });
+  } else {
+    for (const id of selected) {
+      if (!pageIds.has(id)) {
+        setSelection({
+          scope,
+          ids: new Set([...selected].filter((id) => pageIds.has(id))),
+        });
+        break;
+      }
+    }
+  }
+
+  function setChecked(ids: string[], checked: boolean) {
+    setSelection((prev) => {
+      const next = new Set(prev.ids);
+      for (const id of ids) {
+        if (checked) next.add(id);
+        else next.delete(id);
+      }
+      return { scope, ids: next };
+    });
+  }
+
+  function groupChecked(ids: string[]): boolean | "indeterminate" {
+    if (!selected.size || !ids.some((id) => selected.has(id))) return false;
+    return ids.every((id) => selected.has(id)) ? true : "indeterminate";
+  }
+
+  return {
+    selected,
+    setChecked,
+    groupChecked,
+    pageChecked:
+      selected.size === 0
+        ? false
+        : selected.size === pageIds.size
+          ? true
+          : ("indeterminate" as const),
+    setPageChecked: (checked: boolean) =>
+      setSelection({ scope, ids: checked ? pageIds : new Set() }),
+  };
+}
 
 export function HistoryPanel({
   entries,
@@ -140,6 +210,7 @@ export function HistoryPanel({
   customDateFrom,
   customDateTo,
   isLoading,
+  isDeletingHistory,
   error,
   busyJobIds,
   busyBatchIds,
@@ -157,7 +228,7 @@ export function HistoryPanel({
   onDownloadBatchZip,
   onRedownloadBatch,
   onRetryJob,
-  onDeleteJob,
+  onDeleteJobs,
 }: HistoryPanelProps) {
   const searchInputId = React.useId();
   const formatSelectId = React.useId();
@@ -181,8 +252,23 @@ export function HistoryPanel({
   const [customPopoverOpen, setCustomPopoverOpen] = React.useState(false);
   const [draftFrom, setDraftFrom] = React.useState(customDateFrom);
   const [draftTo, setDraftTo] = React.useState(customDateTo);
-  const [pendingDeleteJob, setPendingDeleteJob] =
-    React.useState<JobResponse | null>(null);
+  const selection = useHistorySelection(entries, filterResetKey);
+  const selectionDisabled = isLoading || isDeletingHistory || Boolean(error);
+  const [pendingDelete, setPendingDelete] = React.useState<
+    JobResponse | "selection" | null
+  >(null);
+  const deletingSelection = pendingDelete === "selection";
+  const deleteCount = deletingSelection ? selection.selected.size : 1;
+  if (deleteCount === 0) setPendingDelete(null);
+
+  const confirmDelete = async () => {
+    if (!pendingDelete || isDeletingHistory) return;
+    const removed =
+      pendingDelete === "selection"
+        ? await onDeleteJobs([...selection.selected])
+        : await onDeleteJobs([pendingDelete.id], pendingDelete.title);
+    if (removed) selection.setPageChecked(false);
+  };
 
   const shouldAutoExpandBatch = (entry: HistoryBatchEntry): boolean => {
     if (searchQuery.trim() && entry.matched_count <= 5) return true;
@@ -287,12 +373,25 @@ export function HistoryPanel({
       item.status === "failed" ||
       item.status === "cancelled";
     const isBusy = busyJobIds.has(item.id);
+    const isSelected = selection.selected.has(item.id);
 
     return (
       <TableRow
         key={item.id}
+        data-state={isSelected ? "selected" : undefined}
         className={nested ? "bg-muted/10 hover:bg-muted/30" : undefined}
       >
+        <TableCell className="pl-4">
+          <Checkbox
+            className={selectionCheckboxClass}
+            aria-label={`Select ${item.title}`}
+            checked={isSelected}
+            disabled={selectionDisabled}
+            onCheckedChange={(checked) =>
+              selection.setChecked([item.id], checked === true)
+            }
+          />
+        </TableCell>
         <TableCell
           className={`max-w-[320px] ${
             nested
@@ -541,8 +640,8 @@ export function HistoryPanel({
                   type="button"
                   variant="ghost"
                   size="icon-xs"
-                  disabled={isBusy}
-                  onClick={() => setPendingDeleteJob(item)}
+                  disabled={isBusy || isDeletingHistory}
+                  onClick={() => setPendingDelete(item)}
                   aria-label={`Delete ${item.title} from history`}
                   className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                 >
@@ -847,6 +946,39 @@ export function HistoryPanel({
         </Alert>
       ) : null}
 
+      {selection.selected.size > 0 ? (
+        <div
+          role="group"
+          aria-label="History selection"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/25 bg-primary/5 px-3 py-2"
+        >
+          <span role="status" className="text-sm font-medium tabular-nums">
+            {selection.selected.size} selected
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={isDeletingHistory}
+              onClick={() => selection.setPageChecked(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              disabled={selectionDisabled}
+              onClick={() => setPendingDelete("selection")}
+            >
+              <Trash2 aria-hidden="true" className="size-3.5" />
+              Delete selected
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
       <div
         tabIndex={0}
         role="region"
@@ -859,6 +991,17 @@ export function HistoryPanel({
           </TableCaption>
           <TableHeader className="sticky top-0 z-10 bg-muted/85 backdrop-blur-xs">
             <TableRow className="hover:bg-transparent">
+              <TableHead scope="col" className="w-9 pl-4">
+                <Checkbox
+                  className={selectionCheckboxClass}
+                  aria-label="Select all matching jobs on this page"
+                  checked={selection.pageChecked}
+                  disabled={selectionDisabled || entries.length === 0}
+                  onCheckedChange={(checked) =>
+                    selection.setPageChecked(checked === true)
+                  }
+                />
+              </TableHead>
               <TableHead scope="col" className="min-w-[240px] pl-4">
                 Video
               </TableHead>
@@ -883,6 +1026,9 @@ export function HistoryPanel({
             {isLoading && entries.length === 0 ? (
               Array.from({ length: 4 }).map((_, idx) => (
                 <TableRow key={idx}>
+                  <TableCell className="pl-4">
+                    <Skeleton className="size-4" />
+                  </TableCell>
                   <TableCell className="pl-4">
                     <div className="flex items-center gap-3">
                       <Skeleton className="h-9 w-16 rounded" />
@@ -914,7 +1060,7 @@ export function HistoryPanel({
               ))
             ) : entries.length === 0 ? (
               <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={6} className="py-10 text-center">
+                <TableCell colSpan={7} className="py-10 text-center">
                   <div className="flex flex-col items-center justify-center gap-2">
                     <History
                       aria-hidden="true"
@@ -967,10 +1113,28 @@ export function HistoryPanel({
                   entry.matched_count - batchJobs.length,
                 );
                 const nextLoadCount = Math.min(BATCH_LOAD_MORE_STEP, remaining);
+                const checked = selection.groupChecked(entry.matched_job_ids);
 
                 return (
                   <React.Fragment key={`batch-group-${batch.id}`}>
-                    <TableRow className="bg-muted/35 hover:bg-muted/50">
+                    <TableRow
+                      data-state={checked === true ? "selected" : undefined}
+                      className="bg-muted/35 hover:bg-muted/50"
+                    >
+                      <TableCell className="pl-4">
+                        <Checkbox
+                          className={selectionCheckboxClass}
+                          aria-label={`Select all ${entry.matched_count} matching tracks in ${batch.title}`}
+                          checked={checked}
+                          disabled={selectionDisabled}
+                          onCheckedChange={(value) =>
+                            selection.setChecked(
+                              entry.matched_job_ids,
+                              value === true,
+                            )
+                          }
+                        />
+                      </TableCell>
                       <TableCell colSpan={6} className="px-4 py-2">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -1145,7 +1309,7 @@ export function HistoryPanel({
                         {entry.has_more_jobs && remaining > 0 ? (
                           <TableRow className="bg-muted/15 hover:bg-muted/25">
                             <TableCell
-                              colSpan={6}
+                              colSpan={7}
                               className="border-l-2 border-l-primary/35 py-2 pr-4 pl-7 sm:pl-9"
                             >
                               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
@@ -1294,18 +1458,24 @@ export function HistoryPanel({
       </div>
 
       <AlertDialog
-        open={pendingDeleteJob !== null}
+        open={pendingDelete !== null}
         onOpenChange={(open) => {
-          if (!open) setPendingDeleteJob(null);
+          if (!open) setPendingDelete(null);
         }}
       >
         <AlertDialogContent size="sm">
           <AlertDialogHeader>
-            <AlertDialogTitle>Remove from download history?</AlertDialogTitle>
+            <AlertDialogTitle>
+              Remove {deleteCount} {deleteCount === 1 ? "item" : "items"} from
+              download history?
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              {pendingDeleteJob
-                ? `"${pendingDeleteJob.title}" will be removed from your history.`
-                : "This item will be removed from your history."}
+              {pendingDelete && pendingDelete !== "selection"
+                ? `"${pendingDelete.title}" will be removed from your history.`
+                : deleteCount === 1
+                  ? "The selected item will be removed from your history."
+                  : "The selected items will be removed from your history."}{" "}
+              Removing a queued or active download also cancels it.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1313,11 +1483,8 @@ export function HistoryPanel({
             <AlertDialogAction
               size="sm"
               variant="destructive"
-              onClick={() => {
-                const target = pendingDeleteJob;
-                setPendingDeleteJob(null);
-                if (target) onDeleteJob(target);
-              }}
+              disabled={deletingSelection ? selectionDisabled : isDeletingHistory}
+              onClick={() => void confirmDelete()}
             >
               Remove
             </AlertDialogAction>
